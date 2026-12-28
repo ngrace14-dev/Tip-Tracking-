@@ -77,7 +77,10 @@ const defaultInitialEmployees = [
 ];
 
 const sanitizeEmployees = (empList) => {
-    if (!Array.isArray(empList) || empList.length === 0) return defaultInitialEmployees;
+    if (!Array.isArray(empList)) return defaultInitialEmployees;
+    // Drop any leftover mock entries, and respect an empty roster instead of refilling it with defaults.
+    empList = empList.filter(e => !String(e && e.id || '').startsWith('mock_'));
+    if (empList.length === 0) return [];
     const reddingIds = new Set(['emp_0338', 'emp_1759', 'emp_2197', 'emp_8269', 'emp_1356', 'emp_5290', 'emp_8551', 'emp_1857', 'emp_4998', 'emp_9419', 'emp_3605', 'emp_1351', 'emp_3958', 'emp_5495', 'emp_0399', 'emp_0451', 'emp_1442', 'emp_7175', 'emp_2224', 'emp_6039', 'emp_0920', 'emp_1718', 'emp_6467', '0338', '1759', '2197', '8269', '1356', '5290', '8551', '1857', '4998', '9419', '3605', '1351', '3958', '5495', '0399', '0451', '1442', '7175', '2224', '6039', '0920', '1718', '6467']);
     const redBluffIds = new Set(['emp_4668', 'emp_8746', 'emp_0305', 'emp_7497', 'emp_3657', 'emp_8201', 'emp_7529', 'emp_8367', 'emp_8786', 'emp_3031', 'emp_9902', 'emp_6369', 'emp_6607', 'emp_3813', 'emp_1522', 'emp_7470', 'emp_7312', 'emp_3373', 'emp_9055', '4668', '8746', '0305', '7497', '3657', '8201', '7529', '8367', '8786', '3031', '9902', '6369', '6607', '3813', '1522', '7470', '7312', '3373', '9055']);
 
@@ -1417,13 +1420,24 @@ const app = createApp({
         };
 
         const processWorkbook = (wb, isPastedSingleSheet = false) => {
+            const isMockId = (id) => String(id || '').startsWith('mock_');
+
+            // Every upload replaces the mock data: drop mock people from the roster...
             const parsedEmployees = new Map();
             employees.value.forEach(e => {
+                if (isMockId(e.id)) return;
                 const key = `${e.lastName.toLowerCase().trim()}_${e.firstName.toLowerCase().trim()}`;
                 parsedEmployees.set(key, JSON.parse(JSON.stringify(e)));
             });
 
+            // ...and from the existing daily data.
             const newDailyData = JSON.parse(JSON.stringify(dailyData.value));
+            newDailyData.forEach(day => {
+                ['hours', 'driverTips'].forEach(field => {
+                    if (!day || !day[field]) return;
+                    Object.keys(day[field]).forEach(id => { if (isMockId(id)) delete day[field][id]; });
+                });
+            });
 
             const getEmp = (ln, fn) => {
                 if(!ln) return null;
@@ -1525,6 +1539,7 @@ const app = createApp({
                 }
                 
                 employees.value = Array.from(parsedEmployees.values());
+                saveGlobalSettings(); // save any new names to the shared roster
                 dailyData.value = newDailyData;
                 numDays.value = 31;
                 activeTab.value = 'master';
@@ -2359,13 +2374,6 @@ const app = createApp({
 
         const generateMockData = () => {
             showConfirm("DEV MODE: Overwrite the current active period with 31 days of random mock data?", () => {
-                if (employees.value.length === 0) {
-                    employees.value = [
-                        { id: 'mock_1', lastName: 'Doe', firstName: 'John', isDriver: false, isManager: false },
-                        { id: 'mock_2', lastName: 'Smith', firstName: 'Jane', isDriver: true, isManager: false },
-                        { id: 'mock_3', lastName: 'Manager', firstName: 'Test', isDriver: false, isManager: true }
-                    ];
-                }
                 const newDailyData = createEmptyDailyData(numDays.value);
                 for (let d = 0; d < numDays.value; d++) {
                     newDailyData[d].pool = Math.floor(Math.random() * 701) + 200;
