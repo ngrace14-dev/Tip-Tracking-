@@ -515,6 +515,13 @@
                             {{ formatCurrency(masterTotalVariance, true) }}
                         </div>
                     </div>
+
+                    <div class="flex items-center shadow-sm" title="Carried-in leftover cents plus this month's rounding variance. Paid by total hours (managers excluded), rounded to the nickel, and archived with the month.">
+                        <div class="border border-black px-3 py-2 bg-white w-48 h-14 flex items-center leading-tight font-medium text-sm">Variance Pool<br>(Carry-in + this month)</div>
+                        <div class="border-y border-r border-black px-3 py-2 w-36 h-14 flex items-center font-bold text-xl" :class="varianceSettlement.poolToPay < 0 ? 'text-red-600 bg-red-50' : 'text-blue-700 bg-blue-50'">
+                            {{ formatCurrency(varianceSettlement.poolToPay, true) }}
+                        </div>
+                    </div>
                 </div>
 
                 <div class="flex justify-between items-end mb-2">

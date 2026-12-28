@@ -383,6 +383,57 @@ const app = createApp({
         const masterTotalDistributed = computed(() => calculatedTips.value.reduce((sum, day) => sum + day.totalDistributed, 0));
         const masterTotalVariance = computed(() => masterTotalTips.value - masterTotalDistributed.value);
 
+        // Variance pool: leftover cents from daily rounding carry month to month.
+        // The balance carried into the live month is the carry-out of the latest archived month before it,
+        // so re-archiving a month never double-counts.
+        const carryInVariance = computed(() => {
+            if (!currentPayPeriod.value) return 0;
+            const [curYr, curMo] = currentPayPeriod.value.split('-').map(Number);
+            const curKey = curYr * 12 + curMo;
+            let bestKey = null;
+            let carry = 0;
+            Object.entries(yearlyArchives.value).forEach(([yr, months]) => {
+                Object.entries(months || {}).forEach(([mo, rec]) => {
+                    const key = Number(yr) * 12 + Number(mo);
+                    if (key < curKey && (bestKey === null || key > bestKey)) {
+                        bestKey = key;
+                        carry = Number(rec?.varianceCarried) || 0;
+                    }
+                });
+            });
+            return carry;
+        });
+
+        // Settles the variance pool for the live month. Paid out in cents-rounded-to-nickel shares by total hours
+        // (managers excluded). A shortfall is not paid; it carries forward and reduces the next payout.
+        const varianceSettlement = computed(() => {
+            const poolToPay = Math.round((carryInVariance.value + masterTotalVariance.value) * 100) / 100;
+            const payouts = {};
+            let paid = 0;
+            if (poolToPay > 0) {
+                const hoursByEmp = {};
+                let totalHours = 0;
+                employees.value.forEach(emp => {
+                    if (emp.isManager) return;
+                    let h = 0;
+                    dailyData.value.forEach(day => { h += parseFloat(day?.hours?.[emp.id]) || 0; });
+                    if (h > 0) {
+                        hoursByEmp[emp.id] = h;
+                        totalHours += h;
+                    }
+                });
+                if (totalHours > 0) {
+                    Object.entries(hoursByEmp).forEach(([id, h]) => {
+                        const share = Math.round((poolToPay * h / totalHours) * 20) / 20;
+                        payouts[id] = share;
+                        paid += share;
+                    });
+                }
+            }
+            const carryOut = Math.round((poolToPay - paid) * 100) / 100;
+            return { poolToPay, payouts, paid: Math.round(paid * 100) / 100, carryOut };
+        });
+
         const monthlyStats = computed(() => {
             const finalPayouts = {};
             sortedEmployees.value.forEach(emp => {
@@ -391,7 +442,8 @@ const app = createApp({
                     empTotal += calculatedTips.value[dayIndex]?.tips?.[emp.id] || 0;
                     empTotal += parseFloat(day?.driverTips?.[emp.id]) || 0;
                 });
-                finalPayouts[emp.id] = empTotal;
+                empTotal += varianceSettlement.value.payouts[emp.id] || 0;
+                finalPayouts[emp.id] = Math.round(empTotal * 100) / 100;
             });
             return {
                 finalPayouts,
@@ -625,6 +677,9 @@ const app = createApp({
                     variance: masterTotalVariance.value,
                     payouts: monthPayouts,
                     hours: monthHours,
+                    varianceSettled: varianceSettlement.value.poolToPay,
+                    variancePaid: varianceSettlement.value.paid,
+                    varianceCarried: varianceSettlement.value.carryOut,
                     dailyData: JSON.parse(JSON.stringify(dailyData.value)),
                     calculatedTips: JSON.parse(JSON.stringify(calculatedTips.value)),
                     archivedAt: new Date().toISOString()
@@ -2289,7 +2344,7 @@ const app = createApp({
         return {
             isDbConnected, activeSite, switchSite, numDays, employees, sortedAllEmployees, sortedEmployees, driverEmployees, dailyData, activeTab, masterDisplayMode,
             showEmployeeModal, showPermissionsModal, showExtensionModal, showPayrollModal, showTimeoutModal,
-            newEmp, newUserAuth, editingPin, historyIndex, calculatedTips, monthlyStats,
+            newEmp, newUserAuth, editingPin, historyIndex, calculatedTips, monthlyStats, carryInVariance, varianceSettlement,
             masterTotalTips, masterTotalDistributed, masterTotalVariance,
             getDailyActiveEmployees, getDailyActiveDrivers, toggleEmployeeSite,
             addEmployee, removeEmployee, clearData, nukeAllData, exportToExcel, undo, pushHistory, generateMockData, quickLogin,
