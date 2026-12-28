@@ -1461,7 +1461,10 @@ const app = createApp({
                 return isNaN(num) ? 0 : num;
             };
 
-            const firstSheet = wb.Sheets[wb.SheetNames[0]];
+            // Exported workbooks put the daily breakdown on a later sheet (after "Tips Summary"),
+            // so look for it across all sheets instead of only the first one.
+            const detailSheetName = wb.SheetNames.find(n => XLSX.utils.sheet_to_csv(wb.Sheets[n]).toLowerCase().includes('detailed daily breakdown'));
+            const firstSheet = wb.Sheets[detailSheetName || wb.SheetNames[0]];
             const txtTest = XLSX.utils.sheet_to_csv(firstSheet).toLowerCase();
             
             if (txtTest.includes('detailed daily breakdown') || (txtTest.includes('--- tip distribution') && txtTest.includes('day 1') && txtTest.includes('day 2'))) {
