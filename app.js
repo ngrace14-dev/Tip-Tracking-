@@ -187,10 +187,11 @@ const app = createApp({
                 showAlert(`Data for ${formattedPayPeriod.value} has already been archived. To view or export it, please open the 'Multi-Year Ledger' tab.\n\nThe main workspace is intended only for your current, active pay period.`);
             } 
             else {
-                showConfirm(`You changed the active date to ${formattedPayPeriod.value}.\n\nWould you like to clear the workspace (reset all hours and tips) to start a fresh month?\n\n(Click Cancel if you are just fixing a typo in the date, or if you still need to hit the 'Archive Month' button!)`, () => {
+                showConfirm(`You changed the active date to ${formattedPayPeriod.value}.\n\nWould you like to clear the workspace to start a fresh month? The month you are leaving will be archived first.\n\n(Click Cancel if you are just fixing a typo in the date.)`, () => {
                     requireDevPin(`Clear Workspace for ${formattedPayPeriod.value}`, () => {
+                        const archiveResult = archivePreviousMonth();
                         dailyData.value = createEmptyDailyData(numDays.value);
-                        logAction("Started New Month", `DEV PIN authorized clearing workspace to begin ${formattedPayPeriod.value}.`);
+                        logAction("Started New Month", `DEV PIN authorized clearing workspace to begin ${formattedPayPeriod.value}.` + (archiveResult === 'archived' ? ` ${previousPayPeriod.value} was archived first.` : ''));
                         saveState();
                     });
                 });
@@ -406,7 +407,21 @@ const app = createApp({
 
         // Settles the variance pool for the live month. Paid out in cents-rounded-to-nickel shares by total hours
         // (managers excluded). A shortfall is not paid; it carries forward and reduces the next payout.
+        const liveMonthHasData = computed(() => dailyData.value.some(day =>
+            (parseFloat(day?.pool) || 0) > 0 || Object.values(day?.hours || {}).some(h => (parseFloat(h) || 0) > 0)
+        ));
+
+        const livePeriodArchived = computed(() => {
+            if (!currentPayPeriod.value) return false;
+            const [y, m] = currentPayPeriod.value.split('-');
+            return !!yearlyArchives.value[y]?.[parseInt(m, 10)];
+        });
+
         const varianceSettlement = computed(() => {
+            // An archived month that has been cleared has already settled its variance in its archive record.
+            if (livePeriodArchived.value && !liveMonthHasData.value) {
+                return { poolToPay: 0, payouts: {}, paid: 0, carryOut: 0 };
+            }
             const poolToPay = Math.round((carryInVariance.value + masterTotalVariance.value) * 100) / 100;
             const payouts = {};
             let paid = 0;
@@ -649,44 +664,74 @@ const app = createApp({
             loadSiteData();
         };
 
-        const archiveCurrentMonth = () => {
-            if (!currentPayPeriod.value) return showAlert("Please select a pay period first.");
+        // Writes the live month into the archive. Returns 'archived', 'empty' (no data, nothing written)
+        // or 'empty-kept' (no data, but an archive already exists, so it is left untouched).
+        const archiveMonthRecord = () => {
+            if (!currentPayPeriod.value) return 'empty';
             const [year, monthStr] = currentPayPeriod.value.split('-');
             const monthIdx = parseInt(monthStr, 10);
 
-            showConfirm(`Archive ${formattedPayPeriod.value} data (including full 31-day breakdown) into the Multi-Year Master Ledger?`, () => {
-                if (!yearlyArchives.value[year]) {
-                    yearlyArchives.value[year] = {};
-                }
+            if (!liveMonthHasData.value) {
+                return yearlyArchives.value[year]?.[monthIdx] ? 'empty-kept' : 'empty';
+            }
 
-                const monthPayouts = {};
-                const monthHours = {};
+            if (!yearlyArchives.value[year]) {
+                yearlyArchives.value[year] = {};
+            }
 
-                employees.value.forEach(emp => {
-                    monthPayouts[emp.id] = monthlyStats.value.finalPayouts[emp.id] || 0;
-                    let totalH = 0;
-                    dailyData.value.forEach(day => {
-                        totalH += parseFloat(day?.hours?.[emp.id]) || 0;
-                    });
-                    monthHours[emp.id] = totalH;
+            const monthPayouts = {};
+            const monthHours = {};
+
+            employees.value.forEach(emp => {
+                monthPayouts[emp.id] = monthlyStats.value.finalPayouts[emp.id] || 0;
+                let totalH = 0;
+                dailyData.value.forEach(day => {
+                    totalH += parseFloat(day?.hours?.[emp.id]) || 0;
                 });
+                monthHours[emp.id] = totalH;
+            });
 
-                yearlyArchives.value[year][monthIdx] = {
-                    pool: masterTotalTips.value,
-                    totalDistributed: masterTotalDistributed.value,
-                    variance: masterTotalVariance.value,
-                    payouts: monthPayouts,
-                    hours: monthHours,
-                    varianceSettled: varianceSettlement.value.poolToPay,
-                    variancePaid: varianceSettlement.value.paid,
-                    varianceCarried: varianceSettlement.value.carryOut,
-                    dailyData: JSON.parse(JSON.stringify(dailyData.value)),
-                    calculatedTips: JSON.parse(JSON.stringify(calculatedTips.value)),
-                    archivedAt: new Date().toISOString()
-                };
+            yearlyArchives.value[year][monthIdx] = {
+                pool: masterTotalTips.value,
+                totalDistributed: masterTotalDistributed.value,
+                variance: masterTotalVariance.value,
+                payouts: monthPayouts,
+                hours: monthHours,
+                varianceSettled: varianceSettlement.value.poolToPay,
+                variancePaid: varianceSettlement.value.paid,
+                varianceCarried: varianceSettlement.value.carryOut,
+                dailyData: JSON.parse(JSON.stringify(dailyData.value)),
+                calculatedTips: JSON.parse(JSON.stringify(calculatedTips.value)),
+                archivedAt: new Date().toISOString()
+            };
 
-                logAction('Archived Month', `Archived ${formattedPayPeriod.value} with complete daily records into Multi-Year Master Ledger.`);
-                saveState();
+            logAction('Archived Month', `Archived ${formattedPayPeriod.value} with complete daily records into Multi-Year Master Ledger.`);
+            saveState();
+            return 'archived';
+        };
+
+        // Remembers the period before the month picker changes, so clearing a month can archive the month being left.
+        const previousPayPeriod = ref('');
+        const rememberPeriod = () => { previousPayPeriod.value = currentPayPeriod.value; };
+
+        const archivePreviousMonth = () => {
+            const newPeriod = currentPayPeriod.value;
+            const oldPeriod = previousPayPeriod.value;
+            if (!oldPeriod || oldPeriod === newPeriod) return 'empty';
+            currentPayPeriod.value = oldPeriod;
+            const result = archiveMonthRecord();
+            currentPayPeriod.value = newPeriod;
+            return result;
+        };
+
+        const archiveCurrentMonth = () => {
+            if (!currentPayPeriod.value) return showAlert("Please select a pay period first.");
+            const [year] = currentPayPeriod.value.split('-');
+
+            showConfirm(`Archive ${formattedPayPeriod.value} data (including full 31-day breakdown) into the Multi-Year Master Ledger?`, () => {
+                if (archiveMonthRecord() !== 'archived') {
+                    return showAlert(`${formattedPayPeriod.value} has no data to archive.`);
+                }
                 activeTab.value = 'multiyear';
                 selectedArchiveYear.value = year;
                 showAlert(`${formattedPayPeriod.value} has been archived with full 31-day daily tracking!`);
@@ -1805,10 +1850,11 @@ const app = createApp({
         };
 
         const clearData = () => {
-            showConfirm(`Are you sure you want to wipe all hours and tip pools for the current active pay period (${formattedPayPeriod.value})?`, () => {
+            showConfirm(`Are you sure you want to clear all hours and tip pools for the current active pay period (${formattedPayPeriod.value})? The month is archived first, so its totals stay in the Multi-Year Ledger.`, () => {
                 requireDevPin(`Reset Pay Period Data (${formattedPayPeriod.value})`, () => {
+                    const archiveResult = archiveMonthRecord();
                     dailyData.value = createEmptyDailyData(31);
-                    logAction("Cleared Month Data", `DEV PIN authorized wiping all active hours and tip pools for ${formattedPayPeriod.value}.`);
+                    logAction("Cleared Month Data", `DEV PIN authorized wiping all active hours and tip pools for ${formattedPayPeriod.value}.` + (archiveResult === 'archived' ? ' Month was archived first.' : ''));
                     saveState();
                 });
             });
@@ -2344,7 +2390,7 @@ const app = createApp({
         return {
             isDbConnected, activeSite, switchSite, numDays, employees, sortedAllEmployees, sortedEmployees, driverEmployees, dailyData, activeTab, masterDisplayMode,
             showEmployeeModal, showPermissionsModal, showExtensionModal, showPayrollModal, showTimeoutModal,
-            newEmp, newUserAuth, editingPin, historyIndex, calculatedTips, monthlyStats, carryInVariance, varianceSettlement,
+            newEmp, newUserAuth, editingPin, historyIndex, calculatedTips, monthlyStats, carryInVariance, varianceSettlement, rememberPeriod,
             masterTotalTips, masterTotalDistributed, masterTotalVariance,
             getDailyActiveEmployees, getDailyActiveDrivers, toggleEmployeeSite,
             addEmployee, removeEmployee, clearData, nukeAllData, exportToExcel, undo, pushHistory, generateMockData, quickLogin,
