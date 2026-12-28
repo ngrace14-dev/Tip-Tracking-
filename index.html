@@ -1074,6 +1074,76 @@
             </div>
         </div>
 
+        <!-- Archived Month Editor: edits daily entries only; totals are rebuilt, never typed in -->
+        <div v-if="archiveEdit" class="fixed inset-0 bg-black/70 flex items-center justify-center z-[260] backdrop-blur-sm" @click.self="closeArchiveEditor">
+            <div class="bg-white rounded-2xl shadow-2xl w-[95vw] max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+                <div class="px-6 py-4 bg-amber-600 text-white flex justify-between items-center shrink-0">
+                    <div>
+                        <h2 class="font-bold text-lg">Edit Archived Entries &mdash; {{ archiveEdit.label }}</h2>
+                        <p class="text-xs text-amber-100">Totals are rebuilt from these entries. Later archived months recalculate automatically. Every change is logged.</p>
+                    </div>
+                    <button @click="closeArchiveEditor" class="bg-black/20 hover:bg-black/30 p-1.5 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+                </div>
+                <div class="px-6 py-3 border-b flex flex-wrap gap-1 shrink-0">
+                    <button v-for="d in 31" :key="'ed-day-'+d" @click="archiveEdit.selectedDay = d"
+                            :class="archiveEdit.selectedDay === d ? 'bg-[#217346] text-white font-bold' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'"
+                            class="w-9 h-8 rounded text-xs">{{ d }}</button>
+                </div>
+                <div class="flex-1 overflow-y-auto p-6">
+                    <div class="flex items-center gap-3 mb-4">
+                        <label class="text-sm font-bold text-gray-700">Day {{ archiveEdit.selectedDay }} tip pool ($)</label>
+                        <input type="number" step="0.01" v-model="archiveEdit.draftDays[archiveEdit.selectedDay-1].pool" class="border-2 border-gray-300 rounded px-3 py-1.5 w-40 font-mono text-right">
+                    </div>
+                    <table class="excel-table w-full">
+                        <thead>
+                            <tr>
+                                <th class="text-left">Employee</th>
+                                <th class="text-center">Hours</th>
+                                <th class="text-center">Driver Tip ($)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="emp in sortedEmployees" :key="'ed-emp-'+emp.id">
+                                <td class="text-left">{{ formatFirstName(emp) }}<span v-if="emp.isManager" class="text-[10px] text-blue-700 font-bold ml-1">(MGR, no hours)</span></td>
+                                <td class="text-center"><input type="number" step="0.25" min="0" :disabled="emp.isManager" v-model="archiveEdit.draftDays[archiveEdit.selectedDay-1].hours[emp.id]" class="w-24 border rounded px-2 py-1 text-right"></td>
+                                <td class="text-center"><input v-if="emp.isDriver" type="number" step="0.01" min="0" v-model="archiveEdit.draftDays[archiveEdit.selectedDay-1].driverTips[emp.id]" class="w-24 border rounded px-2 py-1 text-right"></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="px-6 py-4 border-t bg-gray-50 shrink-0">
+                    <label class="text-xs font-bold text-gray-700 uppercase">Reason for change (required)</label>
+                    <textarea v-model="archiveEdit.reason" rows="2" class="w-full border-2 border-gray-300 rounded-lg p-2 text-sm" placeholder="e.g. Corrected hours for Jan 14 after timecard review"></textarea>
+                    <div v-if="archiveEdit.error" class="text-red-600 text-xs font-bold mt-1">{{ archiveEdit.error }}</div>
+                    <div class="flex justify-end gap-2 mt-3">
+                        <button @click="closeArchiveEditor" class="px-4 py-2 bg-gray-200 hover:bg-gray-300 rounded font-bold text-sm">Cancel</button>
+                        <button @click="saveArchiveEdit" class="px-4 py-2 bg-[#217346] hover:bg-[#185c37] text-white rounded font-bold text-sm">Save &amp; Recalculate</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Change History: every edit and automatic recalculation, who made it, when, and why -->
+        <div v-if="archiveHistory" class="fixed inset-0 bg-black/70 flex items-center justify-center z-[265] backdrop-blur-sm" @click.self="closeArchiveHistory">
+            <div class="bg-white rounded-2xl shadow-2xl w-[95vw] max-w-3xl max-h-[85vh] flex flex-col overflow-hidden">
+                <div class="px-6 py-4 bg-gray-800 text-white flex justify-between items-center shrink-0">
+                    <h2 class="font-bold text-lg">Change History &mdash; {{ archiveHistory.label }}</h2>
+                    <button @click="closeArchiveHistory" class="bg-black/20 hover:bg-black/30 p-1.5 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+                </div>
+                <div class="p-6 overflow-y-auto space-y-3">
+                    <div v-if="archiveHistory.entries.length === 0" class="text-sm text-gray-500">No changes recorded for this month.</div>
+                    <div v-for="entry in archiveHistory.entries" :key="entry.id" class="border rounded-lg p-3">
+                        <div class="flex justify-between text-xs text-gray-500">
+                            <span class="font-bold uppercase" :class="entry.action === 'edit' ? 'text-amber-700' : 'text-blue-700'">{{ entry.action === 'edit' ? 'Manual edit' : 'Automatic recalculation' }}</span>
+                            <span>{{ new Date(entry.timestamp).toLocaleString() }} &middot; {{ entry.user }}</span>
+                        </div>
+                        <div class="text-sm font-semibold text-gray-800 mt-1">Reason: {{ entry.reason }}</div>
+                        <div class="text-xs text-gray-600 mt-1">{{ entry.siteName }} &middot; {{ auditSummary(entry) }}</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <div v-if="selectedArchivedMonthDetail" class="fixed inset-0 bg-black/70 flex items-center justify-center z-[250] backdrop-blur-sm" @click.self="closeArchivedMonthDetail">
             <div class="bg-white rounded-2xl shadow-2xl w-[95vw] max-w-6xl max-h-[90vh] flex flex-col overflow-hidden border border-gray-200">
                 <div class="px-6 py-4 bg-[#217346] text-white flex justify-between items-center shrink-0 shadow-md">
@@ -1082,9 +1152,15 @@
                             <i data-lucide="calendar" class="w-6 h-6"></i>
                             Archived Daily Ledger &mdash; {{ getMonthName(selectedArchivedMonthDetail.monthIdx) }} {{ selectedArchivedMonthDetail.year }}
                         </h2>
-                        <p class="text-xs text-green-100 mt-0.5">Read-only historical snapshot showing every single day (Days 1–31) for {{ activeSite }}.</p>
+                        <p class="text-xs text-green-100 mt-0.5">Historical snapshot of every day (Days 1–31) for {{ activeSite }}. Edits are recalculated and logged in the change history.</p>
                     </div>
                     <div class="flex items-center gap-3">
+                        <button v-if="hasPermissionAccess" @click="openArchiveEditor(selectedArchivedMonthDetail.year, selectedArchivedMonthDetail.monthIdx); refreshIcons()" class="bg-amber-500 hover:bg-amber-600 text-white font-bold px-3 py-1.5 rounded text-xs flex items-center gap-1 shadow">
+                            <i data-lucide="pencil" class="w-4 h-4"></i> Edit Daily Entries
+                        </button>
+                        <button @click="openArchiveHistory(selectedArchivedMonthDetail.year, selectedArchivedMonthDetail.monthIdx); refreshIcons()" class="bg-white/10 hover:bg-white/20 text-white font-bold px-3 py-1.5 rounded text-xs flex items-center gap-1">
+                            <i data-lucide="history" class="w-4 h-4"></i> Change History
+                        </button>
                         <div class="flex items-center bg-black/20 p-1 rounded-lg border border-white/20">
                             <button @click="archivedMonthDisplayMode = 'tips'" :class="{'bg-white text-[#217346] font-bold shadow-sm': archivedMonthDisplayMode === 'tips', 'text-white/80 hover:text-white': archivedMonthDisplayMode !== 'tips'}" class="px-3 py-1 rounded text-xs transition-all">Tips ($)</button>
                             <button @click="archivedMonthDisplayMode = 'hours'" :class="{'bg-white text-[#217346] font-bold shadow-sm': archivedMonthDisplayMode === 'hours', 'text-white/80 hover:text-white': archivedMonthDisplayMode !== 'hours'}" class="px-3 py-1 rounded text-xs transition-all">Hours (h)</button>

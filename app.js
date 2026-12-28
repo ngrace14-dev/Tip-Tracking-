@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
 import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc, getDocs, query, where } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
 // FIREBASE INITIALIZATION
 const appId = 'tips-tracker-40710';
@@ -100,6 +100,92 @@ const ensureThirtyOneDays = (dataArray) => {
         arr.push({ pool: null, hours: {}, driverTips: {} });
     }
     return arr.slice(0, 31);
+};
+
+const roundQuarterTop = (num) => Math.round(num * 4) / 4;
+const roundNickelTop = (num) => Math.round(num * 20) / 20;
+const roundCentsTop = (num) => Math.round(num * 100) / 100;
+
+// Rebuilds one archived month's totals purely from its daily entries (no totals are typed in by hand).
+// Uses the same rules as the live workspace: quarter-dollar daily tips, managers excluded from hours,
+// and the variance pool (carry-in plus this month's leftover) paid by hours at nickel rounding.
+const rebuildMonthRecord = (daysInput, emps, carryIn) => {
+    const days = ensureThirtyOneDays(daysInput);
+    const nonMgr = emps.filter(e => !e.isManager);
+
+    const calculatedTips = days.map(day => {
+        const pool = parseFloat(day?.pool) || 0;
+        let totalHours = 0;
+        nonMgr.forEach(emp => { totalHours += parseFloat(day?.hours?.[emp.id]) || 0; });
+        const rate = totalHours > 0 ? pool / totalHours : 0;
+        let totalDistributed = 0;
+        const tips = {};
+        emps.forEach(emp => {
+            const hrs = parseFloat(day?.hours?.[emp.id]) || 0;
+            if (hrs > 0 && !emp.isManager) {
+                const t = roundQuarterTop(hrs * rate);
+                tips[emp.id] = t;
+                totalDistributed += t;
+            } else {
+                tips[emp.id] = 0;
+            }
+        });
+        return { totalHours, rate, hourlyRate: rate, tips, exactPayouts: tips, roundedPayouts: tips, totalDistributed, variance: pool > 0 ? (pool - totalDistributed) : 0 };
+    });
+
+    const totalPool = days.reduce((s, d) => s + (parseFloat(d?.pool) || 0), 0);
+    const totalDistributed = calculatedTips.reduce((s, d) => s + d.totalDistributed, 0);
+    const variance = roundCentsTop(totalPool - totalDistributed);
+
+    // Variance pool settlement for this month.
+    const poolToPay = roundCentsTop((Number(carryIn) || 0) + variance);
+    const variancePayouts = {};
+    let paid = 0;
+    if (poolToPay > 0) {
+        const hoursByEmp = {};
+        let totalHours = 0;
+        nonMgr.forEach(emp => {
+            let h = 0;
+            days.forEach(d => { h += parseFloat(d?.hours?.[emp.id]) || 0; });
+            if (h > 0) { hoursByEmp[emp.id] = h; totalHours += h; }
+        });
+        if (totalHours > 0) {
+            Object.entries(hoursByEmp).forEach(([id, h]) => {
+                const share = roundNickelTop(poolToPay * h / totalHours);
+                variancePayouts[id] = share;
+                paid += share;
+            });
+        }
+    }
+    paid = roundCentsTop(paid);
+    const carryOut = roundCentsTop(poolToPay - paid);
+
+    const payouts = {};
+    const hours = {};
+    emps.forEach(emp => {
+        let t = 0;
+        let h = 0;
+        days.forEach((d, i) => {
+            t += calculatedTips[i].tips[emp.id] || 0;
+            t += parseFloat(d?.driverTips?.[emp.id]) || 0;
+            h += parseFloat(d?.hours?.[emp.id]) || 0;
+        });
+        payouts[emp.id] = roundCentsTop(t + (variancePayouts[emp.id] || 0));
+        hours[emp.id] = h;
+    });
+
+    return {
+        pool: totalPool,
+        totalDistributed,
+        variance,
+        payouts,
+        hours,
+        varianceSettled: poolToPay,
+        variancePaid: paid,
+        varianceCarried: carryOut,
+        dailyData: days,
+        calculatedTips
+    };
 };
 
 const app = createApp({
@@ -722,6 +808,171 @@ const app = createApp({
             const result = archiveMonthRecord();
             currentPayPeriod.value = newPeriod;
             return result;
+        };
+
+        // ---- Archived month editing, automatic recalculation and change history ----
+        const AUDIT_COLLECTION = 'sundial_archive_audit';
+        const archiveEdit = ref(null);
+        const archiveHistory = ref(null);
+
+        const monthLabelFor = (year, monthIdx) => new Date(Number(year), Number(monthIdx) - 1).toLocaleString('default', { month: 'long', year: 'numeric' });
+
+        // Carry-out of the latest archived month before the given period (the balance that rolls into it).
+        const carryBeforePeriod = (year, monthIdx) => {
+            const curKey = Number(year) * 12 + Number(monthIdx);
+            let bestKey = null;
+            let carry = 0;
+            Object.entries(yearlyArchives.value).forEach(([yr, months]) => {
+                Object.entries(months || {}).forEach(([mo, rec]) => {
+                    const key = Number(yr) * 12 + Number(mo);
+                    if (key < curKey && (bestKey === null || key > bestKey)) {
+                        bestKey = key;
+                        carry = Number(rec?.varianceCarried) || 0;
+                    }
+                });
+            });
+            return carry;
+        };
+
+        const archivedMonthsInOrder = () => {
+            const list = [];
+            Object.entries(yearlyArchives.value).forEach(([yr, months]) => {
+                Object.entries(months || {}).forEach(([mo, rec]) => {
+                    if (rec) list.push({ year: yr, monthIdx: Number(mo), key: Number(yr) * 12 + Number(mo) });
+                });
+            });
+            return list.sort((a, b) => a.key - b.key);
+        };
+
+        const openArchiveEditor = (year, monthIdx) => {
+            if (!hasPermissionAccess.value) return showAlert("Only managers and above can edit archived months.");
+            const rec = yearlyArchives.value[year]?.[monthIdx];
+            if (!rec) return;
+            const draftDays = ensureThirtyOneDays(JSON.parse(JSON.stringify(rec.dailyData || [])));
+            draftDays.forEach(d => {
+                if (!d.hours) d.hours = {};
+                if (!d.driverTips) d.driverTips = {};
+            });
+            archiveEdit.value = { year: String(year), monthIdx: Number(monthIdx), label: monthLabelFor(year, monthIdx), draftDays, selectedDay: 1, reason: '', error: '' };
+        };
+
+        const closeArchiveEditor = () => { archiveEdit.value = null; };
+        const closeArchiveHistory = () => { archiveHistory.value = null; };
+
+        const snapshotForAudit = (rec) => JSON.stringify({
+            pool: rec.pool,
+            totalDistributed: rec.totalDistributed,
+            variance: rec.variance,
+            payouts: rec.payouts,
+            hours: rec.hours,
+            varianceSettled: rec.varianceSettled,
+            variancePaid: rec.variancePaid,
+            varianceCarried: rec.varianceCarried,
+            dailyData: rec.dailyData
+        });
+
+        const parseAuditSnap = (s) => { try { return JSON.parse(s) || {}; } catch (e) { return {}; } };
+
+        const auditSummary = (entry) => {
+            const b = parseAuditSnap(entry.before);
+            const a = parseAuditSnap(entry.after);
+            const sumPayouts = (o) => Object.values(o || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+            return `Pool ${formatCurrency(b.pool)} → ${formatCurrency(a.pool)} · Payouts ${formatCurrency(sumPayouts(b.payouts))} → ${formatCurrency(sumPayouts(a.payouts))} · Carried out ${formatCurrency(b.varianceCarried)} → ${formatCurrency(a.varianceCarried)}`;
+        };
+
+        const saveArchiveEdit = () => {
+            const ed = archiveEdit.value;
+            if (!ed) return;
+            const reason = (ed.reason || '').trim();
+            if (reason.length < 5) { ed.error = 'Enter a reason for this change (at least 5 characters).'; return; }
+            if (!isDbConnected.value || !auth.currentUser) { ed.error = 'Not connected to the cloud database. Try again in a moment.'; return; }
+            ed.error = '';
+            showConfirm(`Save changes to ${ed.label}? Archived months after it will be recalculated automatically. Every change is recorded in the change history.`, () => commitArchiveEdit(ed, reason));
+        };
+
+        const commitArchiveEdit = async (ed, reason) => {
+            const emps = sortedEmployees.value;
+            const siteId = activeSite.value.replace(/\s+/g, '').toLowerCase();
+            const who = loggedInUser.value || 'Unknown';
+            const when = new Date().toISOString();
+            const changes = [];
+
+            const targetBefore = yearlyArchives.value[ed.year][ed.monthIdx];
+            const targetRebuilt = rebuildMonthRecord(ed.draftDays, emps, carryBeforePeriod(ed.year, ed.monthIdx));
+            changes.push({
+                year: ed.year, monthIdx: ed.monthIdx, action: 'edit', reason,
+                before: targetBefore,
+                after: { ...targetBefore, ...targetRebuilt, archivedAt: targetBefore.archivedAt, editedAt: when }
+            });
+
+            let carry = targetRebuilt.varianceCarried;
+            const targetKey = Number(ed.year) * 12 + ed.monthIdx;
+            archivedMonthsInOrder().filter(m => m.key > targetKey).forEach(m => {
+                const rec = yearlyArchives.value[m.year][m.monthIdx];
+                const rebuilt = rebuildMonthRecord(rec.dailyData, emps, carry);
+                const changed = ['pool', 'variance', 'varianceSettled', 'variancePaid', 'varianceCarried']
+                    .some(k => (Number(rec[k]) || 0) !== (Number(rebuilt[k]) || 0))
+                    || JSON.stringify(rec.payouts) !== JSON.stringify(rebuilt.payouts);
+                if (changed) {
+                    changes.push({
+                        year: m.year, monthIdx: m.monthIdx, action: 'recalculate',
+                        reason: `Automatic recalculation after ${ed.label} changed: ${reason}`,
+                        before: rec,
+                        after: { ...rec, ...rebuilt, archivedAt: rec.archivedAt, recalculatedAt: when }
+                    });
+                }
+                carry = rebuilt.varianceCarried;
+            });
+
+            // Write every change to the audit trail first. If any write fails, nothing is applied.
+            try {
+                const auditCol = collection(db, 'artifacts', appId, 'public', 'data', AUDIT_COLLECTION);
+                for (const ch of changes) {
+                    await addDoc(auditCol, {
+                        site: siteId,
+                        siteName: activeSite.value,
+                        year: String(ch.year),
+                        month: Number(ch.monthIdx),
+                        action: ch.action,
+                        user: who,
+                        timestamp: when,
+                        reason: ch.reason,
+                        before: snapshotForAudit(ch.before),
+                        after: snapshotForAudit(ch.after)
+                    });
+                }
+            } catch (e) {
+                console.error("Audit write failed:", e);
+                ed.error = 'Could not write the change history, so nothing was changed. Check the connection and try again.';
+                return;
+            }
+
+            changes.forEach(ch => { yearlyArchives.value[ch.year][ch.monthIdx] = ch.after; });
+            const recalcCount = changes.length - 1;
+            logAction('Edited Archived Month', `${ed.label}: ${reason}. ${recalcCount} later archived month(s) recalculated.`);
+            saveState();
+            archiveEdit.value = null;
+            showAlert(`${ed.label} updated. ${changes.length} record(s) changed and logged in the change history.`);
+        };
+
+        const openArchiveHistory = async (year, monthIdx) => {
+            if (!isDbConnected.value || !auth.currentUser) return showAlert("Not connected to the cloud database.");
+            const siteId = activeSite.value.replace(/\s+/g, '').toLowerCase();
+            try {
+                const q = query(
+                    collection(db, 'artifacts', appId, 'public', 'data', AUDIT_COLLECTION),
+                    where('site', '==', siteId),
+                    where('year', '==', String(year)),
+                    where('month', '==', Number(monthIdx))
+                );
+                const snap = await getDocs(q);
+                const entries = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+                archiveHistory.value = { year: String(year), monthIdx: Number(monthIdx), label: monthLabelFor(year, monthIdx), entries };
+            } catch (e) {
+                console.error(e);
+                showAlert("Could not load the change history.");
+            }
         };
 
         const archiveCurrentMonth = () => {
@@ -2391,6 +2642,7 @@ const app = createApp({
             isDbConnected, activeSite, switchSite, numDays, employees, sortedAllEmployees, sortedEmployees, driverEmployees, dailyData, activeTab, masterDisplayMode,
             showEmployeeModal, showPermissionsModal, showExtensionModal, showPayrollModal, showTimeoutModal,
             newEmp, newUserAuth, editingPin, historyIndex, calculatedTips, monthlyStats, carryInVariance, varianceSettlement, rememberPeriod,
+            archiveEdit, archiveHistory, openArchiveEditor, closeArchiveEditor, saveArchiveEdit, openArchiveHistory, closeArchiveHistory, auditSummary,
             masterTotalTips, masterTotalDistributed, masterTotalVariance,
             getDailyActiveEmployees, getDailyActiveDrivers, toggleEmployeeSite,
             addEmployee, removeEmployee, clearData, nukeAllData, exportToExcel, undo, pushHistory, generateMockData, quickLogin,
