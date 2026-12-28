@@ -1,14 +1,29 @@
 rules_version = '2';
 
 // Tip Tracker rules for the rredco-database project.
-// Only the tracker's own data path is open, and only to signed-in (anonymous) sessions.
-// Everything else in the project is denied by default. Review before publishing.
-// Note: the browser must read the stored PINs to check them at sign-in, so any signed-in
-// visitor can read them. Hiding PINs fully needs a server-side check (not part of these rules).
+//
+// - Tracker data (artifacts/tips-tracker-40710/**): signed-in sessions only, as before.
+// - PIN data (pinVault, pinAttempts): no client access at all. Only the Cloud Functions in
+//   functions/index.js read or write these, through the Admin SDK, which bypasses rules.
+// - Everything else in the project: denied by default.
+
 service cloud.firestore {
   match /databases/{database}/documents {
+
     match /artifacts/tips-tracker-40710/{document=**} {
       allow read, write: if request.auth != null;
+    }
+
+    match /pinVault/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /pinAttempts/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

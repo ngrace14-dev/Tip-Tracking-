@@ -1,6 +1,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
 import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc, getDocs, query, where } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
 
 // FIREBASE INITIALIZATION
 // appId is the data path segment (artifacts/{appId}/...). It stays the same so the document layout is unchanged.
@@ -18,6 +19,11 @@ const firebaseConfig = {
 const fbApp = initializeApp(firebaseConfig);
 const db = getFirestore(fbApp);
 const auth = getAuth(fbApp);
+const functions = getFunctions(fbApp, 'us-central1');
+// PIN checks and user administration run server-side (functions/index.js). Errors come back as
+// messages meant for the user, so they are shown as-is.
+const callFn = async (name, payload) => (await httpsCallable(functions, name)(payload)).data;
+const errorText = (err) => (err && err.message) ? err.message.replace(/^FirebaseError:\s*/, '') : 'Something went wrong. Please try again.';
 
 const { createApp, ref, computed, watch, onMounted, nextTick } = window.Vue;
 
@@ -335,22 +341,17 @@ const app = createApp({
         const setup2FA = ref({ isOpen: false, pin1: '', pin2: '' });
         const verify2FA = ref({ isOpen: false, personalPinInput: '' });
         const pending2FAUserPin = ref('');
-        const pending2FAUserName = computed(() => {
-            if (!pending2FAUserPin.value || !systemUsers.value[pending2FAUserPin.value]) return '';
-            return systemUsers.value[pending2FAUserPin.value].name;
-        });
-        
-        const defaultSystemUsers = {
-            '4095': { name: 'Lenay A.', access: ['Red Bluff', 'Redding'], role: 'MANAGER', personalPin: null },
-            '7444': { name: 'Tricia Kaplanis', access: ['Red Bluff', 'Redding'], role: 'ADMIN', personalPin: null },
-            '2437': { name: 'Whitney M.', access: ['Red Bluff', 'Redding'], role: 'ADMIN', personalPin: null },
-            '6032': { name: 'Kayley C.', access: ['Red Bluff', 'Redding'], role: 'ADMIN', personalPin: null },
-            '7470': { name: 'Jordyn S.', access: ['Red Bluff'], role: 'TEAM SHIFT LEAD', personalPin: null },
-            '6467': { name: 'William W.', access: ['Redding'], role: 'TEAM SHIFT LEAD', personalPin: null },
-            '0500': { name: 'Nicholas G.', access: ['Red Bluff', 'Redding'], role: 'DEV', personalPin: null }
+        const pending2FAUserName = ref('');
+
+        // User list for the admin screen: { [adminPin]: { name, role, access, hasPersonalPin } }.
+        // Loaded from the server after sign-in. PINs of other users are never sent to the browser.
+        const systemUsers = ref({});
+        const refreshSystemUsers = async () => {
+            try {
+                const res = await callFn('listUsers', {});
+                systemUsers.value = res.users || {};
+            } catch (e) { console.error(e); }
         };
-        
-        const systemUsers = ref(defaultSystemUsers);
         const sessionTimer = ref(null);
         const timeRemaining = ref(300);
 
@@ -1052,28 +1053,17 @@ const app = createApp({
             devPinModal.value.onAuthorized = null;
         };
 
-        const confirmDevPinModal = () => {
+        const confirmDevPinModal = async () => {
             const entered = devPinModal.value.pinInput.trim();
-            if (!entered) {
-                devPinModal.value.errorMsg = "Please enter the DEV PIN code.";
+            if (!/^\d{8}$/.test(entered)) {
+                devPinModal.value.errorMsg = "Enter the DEV account's 8-digit PIN (Admin PIN followed by Personal PIN).";
                 return;
             }
 
-            let isAuthorizedDev = false;
-            Object.entries(systemUsers.value).forEach(([basePin, user]) => {
-                if (user && user.role === 'DEV') {
-                    if (user.personalPin) {
-                        if (entered === basePin || entered === user.personalPin || entered === (basePin + user.personalPin)) {
-                            isAuthorizedDev = true;
-                        }
-                    } else if (entered === basePin) {
-                        isAuthorizedDev = true;
-                    }
-                }
-            });
-
-            if (!isAuthorizedDev) {
-                devPinModal.value.errorMsg = "Invalid DEV PIN. Data clearing requires DEV authorization.";
+            try {
+                await callFn('verifyDevPin', { adminPin: entered.substring(0, 4), personalPin: entered.substring(4) });
+            } catch (err) {
+                devPinModal.value.errorMsg = errorText(err);
                 devPinModal.value.pinInput = '';
                 return;
             }
@@ -1111,18 +1101,20 @@ const app = createApp({
             }
         };
 
-        const PIN_RESET_VERSION = 'v3_two_layer_2fa_reset';
-
         const resetPersonalPin = (pin) => {
             const targetUser = systemUsers.value[pin];
             if (!targetUser) return;
             if (ROLE_TIERS[targetUser.role] > currentUserRoleLevel.value) {
                 return showAlert("Unauthorized. You cannot reset a user with higher clearance.");
             }
-            showConfirm(`Are you sure you want to reset the 2FA personal PIN for ${targetUser.name}? Their next sign-in will be treated as a first-time login.`, () => {
-                systemUsers.value[pin].personalPin = null;
+            showConfirm(`Are you sure you want to reset the 2FA personal PIN for ${targetUser.name}? Their next sign-in will be treated as a first-time login.`, async () => {
+                try {
+                    await callFn('resetPersonalPin', { pin });
+                } catch (err) {
+                    return showAlert(errorText(err));
+                }
                 logAction("2FA Reset", `Admin reset the personal PIN for user ${targetUser.name}. User forced to re-initialize 2FA as a first-time user.`);
-                saveGlobalSettings();
+                await refreshSystemUsers();
                 if (currentUserData.value?.pin === pin) {
                     forceLock("Session locked. Your 2FA PIN was reset; please sign in again as a first-time user.");
                 }
@@ -1134,24 +1126,13 @@ const app = createApp({
                 return showAlert("Unauthorized. Only Admin or Dev users can reset all user PINs.");
             }
             showConfirm("Are you sure you want to reset ALL users' 2FA PINs? Every user (including you) will be treated as a first-time sign-in on their next login. No employee roster or tip data will be affected.", async () => {
-                const updatedUsers = {};
-                Object.keys(defaultSystemUsers).forEach(pin => {
-                    updatedUsers[pin] = { ...defaultSystemUsers[pin], personalPin: null };
-                });
-                Object.keys(systemUsers.value).forEach(pin => {
-                    updatedUsers[pin] = {
-                        ...systemUsers.value[pin],
-                        personalPin: null
-                    };
-                });
-                Object.keys(defaultSystemUsers).forEach(pin => {
-                    updatedUsers[pin].role = defaultSystemUsers[pin].role;
-                    updatedUsers[pin].access = defaultSystemUsers[pin].access;
-                    updatedUsers[pin].personalPin = null;
-                });
-                systemUsers.value = updatedUsers;
-                logAction("Global 2FA Reset", "All user PINs were reset to first-time sign-in status.");
-                await saveGlobalSettings();
+                try {
+                    const res = await callFn('resetAllPersonalPins', {});
+                    logAction("Global 2FA Reset", `All user Personal PINs were reset to first-time sign-in status (${res.count}).`);
+                } catch (err) {
+                    return showAlert(errorText(err));
+                }
+                await refreshSystemUsers();
                 showAlert("All user PINs have been reset to first-time sign-in status.");
             });
         };
@@ -1177,93 +1158,73 @@ const app = createApp({
             editingPin.value = null;
         };
 
-        const saveSystemUser = () => {
+        const saveSystemUser = async () => {
             const newPin = newUserAuth.value.pin.trim();
             const name = newUserAuth.value.name.trim();
             const targetRole = newUserAuth.value.role;
 
             if (newPin.length !== 4 || isNaN(newPin)) return showAlert("PIN must be exactly 4 digits.");
             if (!name) return showAlert("Please enter a name for the user.");
-            
-            if (ROLE_TIERS[targetRole] >= currentUserRoleLevel.value) {
-                return showAlert("Unauthorized. You cannot assign a role equal to or higher than your own clearance.");
-            }
-            
-            if (editingPin.value) {
-                const existingTargetUser = systemUsers.value[editingPin.value];
-                if (ROLE_TIERS[existingTargetUser.role] >= currentUserRoleLevel.value) {
-                    return showAlert("Unauthorized. You cannot edit a user with equal or higher clearance.");
-                }
-                if (newPin !== editingPin.value && systemUsers.value[newPin]) {
-                    return showAlert("This new PIN is already in use by another account.");
-                }
-            } else {
-                if (systemUsers.value[newPin]) return showAlert("This PIN is already in use by another account.");
-            }
-            
+
             const access = [];
             if (newUserAuth.value.accessRB) access.push('Red Bluff');
             if (newUserAuth.value.accessRD) access.push('Redding');
-            
             if (access.length === 0) return showAlert("User must have access to at least one site.");
 
-            const userData = {
-                name: name,
-                access: access,
-                role: targetRole,
-                personalPin: editingPin.value ? systemUsers.value[editingPin.value].personalPin : null
-            };
+            const wasEditing = editingPin.value;
+            try {
+                // The server checks clearance, PIN uniqueness, and keeps the existing Personal PIN.
+                await callFn('saveUser', { editingPin: wasEditing || null, pin: newPin, name, role: targetRole, access });
+            } catch (err) {
+                return showAlert(errorText(err));
+            }
 
-            if (editingPin.value) {
-                if (newPin !== editingPin.value) {
-                    delete systemUsers.value[editingPin.value];
-                }
-                systemUsers.value[newPin] = userData;
+            if (wasEditing) {
                 logAction("User Edited", `Updated system access for ${name} (PIN: ${newPin}).`);
-                
-                if (editingPin.value === currentUserData.value?.pin) {
+                if (wasEditing === currentUserData.value?.pin) {
                     if (newPin !== currentUserData.value.pin) {
                         forceLock("Session locked. You modified your own PIN and must sign back in.");
                         cancelEdit();
                         return;
                     } else {
-                        currentUserData.value = { ...userData, pin: newPin };
+                        currentUserData.value = { ...currentUserData.value, name, access, role: targetRole };
                     }
                 }
             } else {
-                systemUsers.value[newPin] = userData;
                 logAction("User Added", `Created system access for ${name}.`);
             }
-            
+
             cancelEdit();
+            await refreshSystemUsers();
         };
 
         const removeSystemUser = (pin, name) => {
             const targetUser = systemUsers.value[pin];
+            if (!targetUser) return;
             if (ROLE_TIERS[targetUser.role] >= currentUserRoleLevel.value) {
                 return showAlert("Unauthorized. You cannot remove a user with equal or higher clearance.");
             }
-            showConfirm(`Are you sure you want to revoke system access for ${name}?`, () => {
-                delete systemUsers.value[pin];
+            showConfirm(`Are you sure you want to revoke system access for ${name}?`, async () => {
+                try {
+                    await callFn('removeUser', { pin });
+                } catch (err) {
+                    return showAlert(errorText(err));
+                }
                 logAction("User Revoked", `Removed system access for ${name}.`);
+                await refreshSystemUsers();
             });
         };
 
         // --- WATCHERS FOR GLOBAL SETTINGS & SHARED ROSTER ---
-        watch(systemUsers, async () => {
-            if (!isDbConnected.value || !auth.currentUser) return;
-            try { await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), { systemUsers: systemUsers.value, extensions: extensions.value, employees: employees.value }, { merge: true }); } catch (e) { console.error(e); }
-        }, { deep: true });
-
         watch(extensions, async () => {
             if (!isDbConnected.value || !auth.currentUser) return;
-            try { await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), { systemUsers: systemUsers.value, extensions: extensions.value, employees: employees.value }, { merge: true }); } catch (e) { console.error(e); }
+            try { await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), { extensions: extensions.value, employees: employees.value }, { merge: true }); } catch (e) { console.error(e); }
         }, { deep: true });
 
         // Synchronize shared employee roster globally
         watch(employees, async () => {
             if (!isDbConnected.value || !auth.currentUser) return;
-            try { await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), { systemUsers: systemUsers.value, extensions: extensions.value, employees: employees.value }, { merge: true }); } catch (e) { console.error(e); }
+            try { await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), { extensions: extensions.value, employees: employees.value }, { merge: true }); } catch (e) { console.error(e); }
         }, { deep: true });
 
         const launchExtension = (ext) => {
@@ -1924,70 +1885,70 @@ const app = createApp({
             startSessionTimer();
         };
 
-        const handleLogin = () => {
-            let parsedPin = pinInput.value.trim();
-            
-            if (parsedPin.length === 8) {
-                const basePin = parsedPin.substring(0, 4);
-                const persPin = parsedPin.substring(4, 8);
-                const matchedUser = systemUsers.value[basePin];
-                
-                if (matchedUser) {
-                    if (!matchedUser.personalPin) {
-                        pending2FAUserPin.value = basePin;
-                        setup2FA.value.isOpen = true;
-                        setup2FA.value.pin1 = '';
-                        setup2FA.value.pin2 = '';
-                    } else if (matchedUser.personalPin === persPin) {
-                        finalizeLogin(matchedUser, basePin);
-                    } else {
-                        showAlert("Incorrect Personal PIN. Access Denied.");
-                    }
-                } else {
-                    showAlert("Unrecognized Admin PIN. Access Denied.");
-                }
-            } 
-            else if (parsedPin.length === 4) {
-                const matchedUser = systemUsers.value[parsedPin];
-                if (matchedUser) {
-                    if (matchedUser.personalPin) {
-                        showAlert("Sign-in requires your 8-digit PIN: your 4-digit Admin PIN followed by your 4-digit Personal PIN.");
-                    } else {
-                        pending2FAUserPin.value = parsedPin;
-                        setup2FA.value.isOpen = true;
-                        setup2FA.value.pin1 = '';
-                        setup2FA.value.pin2 = '';
-                    }
-                } else {
-                    showAlert("Incorrect Admin PIN. Access Denied.");
-                }
-            } else {
-                showAlert("Please enter your 8-digit PIN to sign in. First-time sign-in: enter your 4-digit Admin PIN.");
-            }
+        // Signs the browser in as the verified user (custom token from the server), then opens the session.
+        const completeSignIn = async (result) => {
+            await signInWithCustomToken(auth, result.customToken);
+            finalizeLogin(result.user, result.user.adminPin);
+            await refreshSystemUsers();
+        };
+
+        const openSetupFor = (adminPin, name) => {
+            pending2FAUserPin.value = adminPin;
+            pending2FAUserName.value = name || '';
+            setup2FA.value.isOpen = true;
+            setup2FA.value.pin1 = '';
+            setup2FA.value.pin2 = '';
+        };
+
+        const handleLogin = async () => {
+            const entered = pinInput.value.trim();
             pinInput.value = '';
+            if (!/^\d{4}$|^\d{8}$/.test(entered)) {
+                showAlert("Please enter your 8-digit PIN to sign in. First-time sign-in: enter your 4-digit Admin PIN.");
+                nextTick(() => lucide.createIcons());
+                return;
+            }
+            const adminPin = entered.substring(0, 4);
+            const personalPin = entered.length === 8 ? entered.substring(4) : null;
+            try {
+                const res = await callFn('verifyLogin', { adminPin, personalPin });
+                if (res.status === 'setup_required') {
+                    openSetupFor(adminPin, res.name);
+                } else if (res.status === 'personal_pin_required') {
+                    showAlert("Sign-in requires your 8-digit PIN: your 4-digit Admin PIN followed by your 4-digit Personal PIN.");
+                } else if (res.status === 'ok') {
+                    await completeSignIn(res);
+                }
+            } catch (err) {
+                showAlert(errorText(err));
+            }
             nextTick(() => lucide.createIcons());
         };
 
-        const verifyPersonalPinLogin = () => {
-            const basePin = pending2FAUserPin.value;
-            const persPin = verify2FA.value.personalPinInput.trim();
-            const matchedUser = systemUsers.value[basePin];
-
-            if (!matchedUser) {
+        const verifyPersonalPinLogin = async () => {
+            const adminPin = pending2FAUserPin.value;
+            const personalPin = verify2FA.value.personalPinInput.trim();
+            if (!adminPin) {
                 cancel2FALayer();
-                return showAlert("Session expired or user not found. Please enter your Admin PIN again.");
+                return showAlert("Session expired. Please enter your Admin PIN again.");
             }
-            if (persPin.length !== 4 || isNaN(persPin)) {
+            if (!/^\d{4}$/.test(personalPin)) {
                 return showAlert("Please enter your 4-digit Personal PIN.");
             }
-            if (matchedUser.personalPin === persPin) {
-                verify2FA.value.isOpen = false;
+            try {
+                const res = await callFn('verifyLogin', { adminPin, personalPin });
                 verify2FA.value.personalPinInput = '';
-                pending2FAUserPin.value = '';
-                finalizeLogin(matchedUser, basePin);
-            } else {
+                if (res.status === 'ok') {
+                    verify2FA.value.isOpen = false;
+                    pending2FAUserPin.value = '';
+                    await completeSignIn(res);
+                } else if (res.status === 'setup_required') {
+                    verify2FA.value.isOpen = false;
+                    openSetupFor(adminPin, res.name);
+                }
+            } catch (err) {
                 verify2FA.value.personalPinInput = '';
-                showAlert("Incorrect Personal PIN for " + matchedUser.name + ". Access Denied.");
+                showAlert(errorText(err));
             }
         };
 
@@ -2002,36 +1963,24 @@ const app = createApp({
             nextTick(() => lucide.createIcons());
         };
 
-        const save2FASetup = () => {
+        const save2FASetup = async () => {
             if (setup2FA.value.pin1.length !== 4 || isNaN(setup2FA.value.pin1)) {
                 return showAlert("Personal PIN must be exactly 4 digits.");
             }
             if (setup2FA.value.pin1 !== setup2FA.value.pin2) {
                 return showAlert("PINs do not match. Please try again.");
             }
-            
-            const basePin = pending2FAUserPin.value;
-            systemUsers.value[basePin].personalPin = setup2FA.value.pin1;
-            
-            setup2FA.value.isOpen = false;
-            pending2FAUserPin.value = '';
-            saveGlobalSettings();
-            logAction("2FA Setup", `User configured their 4-digit personal PIN for the first time.`);
-            finalizeLogin(systemUsers.value[basePin], basePin);
-        };
-
-        const quickLogin = (pinOrRole) => {
-            let pin = pinOrRole;
-            let user = systemUsers.value[pinOrRole];
-            if (!user) {
-                const entry = Object.entries(systemUsers.value).find(([k, u]) => u.role === pinOrRole);
-                if (entry) {
-                    pin = entry[0];
-                    user = entry[1];
-                }
-            }
-            if (user) {
-                finalizeLogin(user, pin);
+            const adminPin = pending2FAUserPin.value;
+            try {
+                const res = await callFn('setupPersonalPin', { adminPin, personalPin: setup2FA.value.pin1 });
+                setup2FA.value.isOpen = false;
+                setup2FA.value.pin1 = '';
+                setup2FA.value.pin2 = '';
+                pending2FAUserPin.value = '';
+                await completeSignIn(res);
+                logAction("2FA Setup", `User configured their 4-digit personal PIN for the first time.`);
+            } catch (err) {
+                showAlert(errorText(err));
             }
         };
 
@@ -2039,8 +1988,6 @@ const app = createApp({
             if (!isDbConnected.value || !auth.currentUser) return;
             try {
                 await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), {
-                    systemUsers: systemUsers.value,
-                    pinResetVersion: PIN_RESET_VERSION,
                     extensions: extensions.value,
                     employees: employees.value
                 }, { merge: true });
@@ -2576,45 +2523,17 @@ const app = createApp({
                 return;
             }
 
-            // Global settings listener (Loads systemUsers, extensions, and the shared employee roster)
+            // Global settings listener (extensions and the shared employee roster).
+            // The user list and PINs are not stored here; they live server-side (pinVault).
             onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), (docSnap) => {
                 if (docSnap.exists()) {
                     const data = docSnap.data();
                     if (data.extensions) extensions.value = data.extensions;
                     if (data.employees) employees.value = sanitizeEmployees(data.employees);
-
-                    if (data.pinResetVersion !== PIN_RESET_VERSION) {
-                        const resetUsers = { ...defaultSystemUsers };
-                        if (data.systemUsers && typeof data.systemUsers === 'object') {
-                            Object.keys(data.systemUsers).forEach(pin => {
-                                resetUsers[pin] = {
-                                    ...data.systemUsers[pin],
-                                    personalPin: null
-                                };
-                            });
-                        }
-                        Object.keys(defaultSystemUsers).forEach(pin => {
-                            resetUsers[pin] = {
-                                ...(resetUsers[pin] || defaultSystemUsers[pin]),
-                                role: defaultSystemUsers[pin].role,
-                                access: defaultSystemUsers[pin].access,
-                                personalPin: null
-                            };
-                        });
-                        systemUsers.value = resetUsers;
-                        setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), {
-                            systemUsers: resetUsers,
-                            pinResetVersion: PIN_RESET_VERSION
-                        }, { merge: true });
-                    } else if (data.systemUsers) {
-                        systemUsers.value = data.systemUsers;
-                    }
                 } else {
                     employees.value = defaultInitialEmployees;
 
                     setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), {
-                        systemUsers: defaultSystemUsers,
-                        pinResetVersion: PIN_RESET_VERSION,
                         extensions: [],
                         employees: defaultInitialEmployees
                     });
@@ -2647,7 +2566,7 @@ const app = createApp({
             archiveEdit, archiveHistory, openArchiveEditor, closeArchiveEditor, saveArchiveEdit, openArchiveHistory, closeArchiveHistory, auditSummary,
             masterTotalTips, masterTotalDistributed, masterTotalVariance,
             getDailyActiveEmployees, getDailyActiveDrivers, toggleEmployeeSite,
-            addEmployee, removeEmployee, clearData, nukeAllData, exportToExcel, undo, pushHistory, generateMockData, quickLogin,
+            addEmployee, removeEmployee, clearData, nukeAllData, exportToExcel, undo, pushHistory, generateMockData,
             formatCurrency, formatCurrencyBlanks, getHourInputClass, getDriverTipInputClass,
             modal, closeModal, confirmModal, devPinModal, requireDevPin, closeDevPinModal, confirmDevPinModal, formatFirstName, isFullTimeId,
             loggedInUser, isManagerUnlocked, currentUserAccess, isDevUser, hasPermissionAccess, hasRoleAccess, pinInput, handleLogin, forceLock,
