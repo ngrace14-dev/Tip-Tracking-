@@ -1597,11 +1597,10 @@ const app = createApp({
             else if (parsedPin.length === 4) {
                 const matchedUser = systemUsers.value[parsedPin];
                 if (matchedUser) {
-                    pending2FAUserPin.value = parsedPin;
                     if (matchedUser.personalPin) {
-                        verify2FA.value.isOpen = true;
-                        verify2FA.value.personalPinInput = '';
+                        showAlert("Sign-in requires your 8-digit PIN: your 4-digit Admin PIN followed by your 4-digit Personal PIN.");
                     } else {
+                        pending2FAUserPin.value = parsedPin;
                         setup2FA.value.isOpen = true;
                         setup2FA.value.pin1 = '';
                         setup2FA.value.pin2 = '';
@@ -1610,7 +1609,7 @@ const app = createApp({
                     showAlert("Incorrect Admin PIN. Access Denied.");
                 }
             } else {
-                showAlert("Please enter your 4-digit Admin PIN to identify your account.");
+                showAlert("Please enter your 8-digit PIN to sign in. First-time sign-in: enter your 4-digit Admin PIN.");
             }
             pinInput.value = '';
             nextTick(() => lucide.createIcons());
