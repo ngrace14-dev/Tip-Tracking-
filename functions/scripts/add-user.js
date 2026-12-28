@@ -4,7 +4,7 @@
 // Usage (from the functions folder):
 //   GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json node scripts/add-user.js <adminPin> "<name>" "<role>" "<sites>"
 // Example:
-//   node scripts/add-user.js 4321 "Jane D." "TEAM SHIFT LEAD" "Redding"
+//   node scripts/add-user.js 432109 "Jane D." "TEAM SHIFT LEAD" "Redding"
 //   Sites: "Red Bluff", "Redding", or "Red Bluff,Redding"
 
 const { initializeApp, applicationDefault } = require("firebase-admin/app");
@@ -19,7 +19,7 @@ const fail = (msg) => { console.error(msg); process.exit(1); };
 if (!adminPin || !name || !role || !sitesArg) {
   fail('Usage: node scripts/add-user.js <adminPin> "<name>" "<role>" "<sites>"');
 }
-if (!/^\d{4}$/.test(adminPin)) fail("Admin PIN must be exactly 4 digits.");
+if (!/^\d{6}$/.test(adminPin)) fail("Admin PIN must be exactly 6 digits.");
 if (!name.trim() || name.trim().length > 60) fail("Name is required (up to 60 characters).");
 if (!ROLES.includes(role)) fail(`Role must be one of: ${ROLES.join(", ")}`);
 const access = [...new Set(sitesArg.split(",").map((s) => s.trim()).filter(Boolean))];

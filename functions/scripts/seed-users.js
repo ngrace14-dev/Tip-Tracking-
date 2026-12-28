@@ -25,7 +25,7 @@ const users = JSON.parse(fs.readFileSync(path.resolve(file), "utf8"));
 if (!Array.isArray(users)) throw new Error("Setup list must be a JSON array.");
 
 for (const u of users) {
-  if (!/^\d{4}$/.test(u.adminPin)) throw new Error(`Admin PIN must be 4 digits: ${JSON.stringify(u.name)}`);
+  if (!/^\d{6}$/.test(u.adminPin)) throw new Error(`Admin PIN must be 6 digits: ${JSON.stringify(u.name)}`);
   if (!u.name || typeof u.name !== "string") throw new Error(`Missing name for PIN ${u.adminPin}`);
   if (!ROLE_TIERS.includes(u.role)) throw new Error(`Unknown role for ${u.name}: ${u.role}`);
   if (!Array.isArray(u.access) || !u.access.length || !u.access.every((s) => SITES.includes(s))) {

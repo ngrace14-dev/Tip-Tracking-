@@ -1055,13 +1055,13 @@ const app = createApp({
 
         const confirmDevPinModal = async () => {
             const entered = devPinModal.value.pinInput.trim();
-            if (!/^\d{8}$/.test(entered)) {
-                devPinModal.value.errorMsg = "Enter the DEV account's 8-digit PIN (Admin PIN followed by Personal PIN).";
+            if (!/^\d{10}$/.test(entered)) {
+                devPinModal.value.errorMsg = "Enter the DEV account's 10-digit PIN (6-digit Admin PIN followed by 4-digit Personal PIN).";
                 return;
             }
 
             try {
-                await callFn('verifyDevPin', { adminPin: entered.substring(0, 4), personalPin: entered.substring(4) });
+                await callFn('verifyDevPin', { adminPin: entered.substring(0, 6), personalPin: entered.substring(6) });
             } catch (err) {
                 devPinModal.value.errorMsg = errorText(err);
                 devPinModal.value.pinInput = '';
@@ -1163,7 +1163,7 @@ const app = createApp({
             const name = newUserAuth.value.name.trim();
             const targetRole = newUserAuth.value.role;
 
-            if (newPin.length !== 4 || isNaN(newPin)) return showAlert("PIN must be exactly 4 digits.");
+            if (!/^\d{6}$/.test(newPin)) return showAlert("Admin PIN must be exactly 6 digits.");
             if (!name) return showAlert("Please enter a name for the user.");
 
             const access = [];
@@ -1903,19 +1903,19 @@ const app = createApp({
         const handleLogin = async () => {
             const entered = pinInput.value.trim();
             pinInput.value = '';
-            if (!/^\d{4}$|^\d{8}$/.test(entered)) {
-                showAlert("Please enter your 8-digit PIN to sign in. First-time sign-in: enter your 4-digit Admin PIN.");
+            if (!/^\d{6}$|^\d{10}$/.test(entered)) {
+                showAlert("Please enter your 10-digit PIN to sign in. First-time sign-in: enter your 6-digit Admin PIN.");
                 nextTick(() => lucide.createIcons());
                 return;
             }
-            const adminPin = entered.substring(0, 4);
-            const personalPin = entered.length === 8 ? entered.substring(4) : null;
+            const adminPin = entered.substring(0, 6);
+            const personalPin = entered.length === 10 ? entered.substring(6) : null;
             try {
                 const res = await callFn('verifyLogin', { adminPin, personalPin });
                 if (res.status === 'setup_required') {
                     openSetupFor(adminPin, res.name);
                 } else if (res.status === 'personal_pin_required') {
-                    showAlert("Sign-in requires your 8-digit PIN: your 4-digit Admin PIN followed by your 4-digit Personal PIN.");
+                    showAlert("Sign-in requires your 10-digit PIN: your 6-digit Admin PIN followed by your 4-digit Personal PIN.");
                 } else if (res.status === 'ok') {
                     await completeSignIn(res);
                 }

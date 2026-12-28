@@ -25,7 +25,8 @@ const MAX_FAILS = 5;                    // failed PIN checks before a lockout
 const LOCK_MS = 15 * 60 * 1000;         // lockout length
 const ROLE_TIERS = { DEV: 50, ADMIN: 40, MANAGER: 30, SUPERVISOR: 20, "TEAM SHIFT LEAD": 10 };
 const SITES = ["Red Bluff", "Redding"];
-const PIN4 = /^\d{4}$/;
+const PIN6 = /^\d{6}$/;   // Admin PIN (identifier)
+const PIN4 = /^\d{4}$/;   // Personal PIN (secret)
 const DENIED = "Access denied. Check your PIN and try again.";
 
 // ---------- helpers ----------
@@ -33,6 +34,12 @@ const DENIED = "Access denied. Check your PIN and try again.";
 function requireAuth(request) {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
   return request.auth.uid;
+}
+
+function requireSixDigits(value) {
+  if (typeof value !== "string" || !PIN6.test(value)) {
+    throw new HttpsError("invalid-argument", "Admin PINs must be exactly 6 digits.");
+  }
 }
 
 function requireFourDigits(value) {
@@ -127,11 +134,11 @@ function validateUserFields({ name, role, access }) {
 // Step 1 of sign-in. Returns one of:
 //   { status: "ok", customToken, user }           credentials accepted
 //   { status: "setup_required", name }            first-time user, call setupPersonalPin next
-//   { status: "personal_pin_required" }           enter the 8-digit PIN (or the Personal PIN)
+//   { status: "personal_pin_required" }           enter the 10-digit sign-in PIN
 exports.verifyLogin = onCall(async (request) => {
   const uid = requireAuth(request);
   const { adminPin, personalPin } = request.data || {};
-  requireFourDigits(adminPin);
+  requireSixDigits(adminPin);
   if (personalPin != null) requireFourDigits(personalPin);
 
   const keys = [`admin_${adminPin}`, `uid_${uid}`];
@@ -163,7 +170,7 @@ exports.verifyLogin = onCall(async (request) => {
 exports.setupPersonalPin = onCall(async (request) => {
   const uid = requireAuth(request);
   const { adminPin, personalPin } = request.data || {};
-  requireFourDigits(adminPin);
+  requireSixDigits(adminPin);
   requireFourDigits(personalPin);
 
   const keys = [`admin_${adminPin}`, `uid_${uid}`];
@@ -191,11 +198,11 @@ exports.setupPersonalPin = onCall(async (request) => {
   return startSession(adminPin, user);
 });
 
-// DEV authorization for data-clearing actions. Needs a DEV account's full 8-digit PIN.
+// DEV authorization for data-clearing actions. Needs a DEV account's full 10-digit PIN (6-digit Admin PIN + 4-digit Personal PIN).
 exports.verifyDevPin = onCall(async (request) => {
   const uid = requireAuth(request);
   const { adminPin, personalPin } = request.data || {};
-  requireFourDigits(adminPin);
+  requireSixDigits(adminPin);
   requireFourDigits(personalPin);
 
   const keys = [`admin_${adminPin}`, `uid_${uid}`];
@@ -230,8 +237,8 @@ exports.listUsers = onCall(async (request) => {
 exports.saveUser = onCall(async (request) => {
   const session = await requireSession(request);
   const { editingPin, pin } = request.data || {};
-  requireFourDigits(pin);
-  if (editingPin != null) requireFourDigits(editingPin);
+  requireSixDigits(pin);
+  if (editingPin != null) requireSixDigits(editingPin);
   const fields = validateUserFields(request.data || {});
 
   if (ROLE_TIERS[fields.role] >= session.tier) {
@@ -273,7 +280,7 @@ exports.saveUser = onCall(async (request) => {
 exports.removeUser = onCall(async (request) => {
   const session = await requireSession(request);
   const { pin } = request.data || {};
-  requireFourDigits(pin);
+  requireSixDigits(pin);
   const ref = db.collection(VAULT).doc(pin);
   const s = await ref.get();
   if (!s.exists) throw new HttpsError("not-found", "User not found.");
@@ -287,7 +294,7 @@ exports.removeUser = onCall(async (request) => {
 exports.resetPersonalPin = onCall(async (request) => {
   const session = await requireSession(request);
   const { pin } = request.data || {};
-  requireFourDigits(pin);
+  requireSixDigits(pin);
   const ref = db.collection(VAULT).doc(pin);
   const s = await ref.get();
   if (!s.exists) throw new HttpsError("not-found", "User not found.");

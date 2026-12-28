@@ -1,4 +1,4 @@
 [
-  { "adminPin": "0000", "name": "Example Manager", "role": "MANAGER", "access": ["Red Bluff", "Redding"] },
-  { "adminPin": "0001", "name": "Example Dev", "role": "DEV", "access": ["Red Bluff", "Redding"] }
+  { "adminPin": "000000", "name": "Example Manager", "role": "MANAGER", "access": ["Red Bluff", "Redding"] },
+  { "adminPin": "000001", "name": "Example Dev", "role": "DEV", "access": ["Red Bluff", "Redding"] }
 ]

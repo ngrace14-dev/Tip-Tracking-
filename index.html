@@ -155,10 +155,10 @@
                      </div>
                      <div class="inline-block bg-green-100 text-[#217346] text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-full mb-2">Sign In</div>
                      <h2 class="text-2xl font-bold text-gray-800 mb-2">RREDCO Tip Tracker</h2>
-                     <p class="text-gray-500 mb-6 text-sm font-medium">Enter your 8-digit PIN (Admin PIN followed by your Personal PIN). First-time sign-in: enter your 4-digit Admin PIN only.</p>
+                     <p class="text-gray-500 mb-6 text-sm font-medium">Enter your 10-digit PIN (6-digit Admin PIN followed by your 4-digit Personal PIN). First-time sign-in: enter your 6-digit Admin PIN only.</p>
                      
                      <div class="relative max-w-xs mx-auto">
-                         <input type="password" v-model="pinInput" maxlength="8" @keyup.enter="handleLogin" class="border-2 border-gray-300 p-4 w-full rounded-xl focus:ring-4 focus:ring-green-600/20 focus:border-[#217346] outline-none text-center text-4xl tracking-[0.5em] mb-6 font-mono font-bold text-gray-800 transition-all placeholder-gray-300" placeholder="••••" autofocus autocomplete="new-password">
+                         <input type="password" v-model="pinInput" maxlength="10" @keyup.enter="handleLogin" class="border-2 border-gray-300 p-4 w-full rounded-xl focus:ring-4 focus:ring-green-600/20 focus:border-[#217346] outline-none text-center text-4xl tracking-[0.5em] mb-6 font-mono font-bold text-gray-800 transition-all placeholder-gray-300" placeholder="••••" autofocus autocomplete="new-password">
                      </div>
                      
                      <button @click="handleLogin" class="w-full py-3.5 bg-[#217346] hover:bg-[#185c37] text-white rounded-xl font-bold text-lg shadow-md transition-colors flex items-center justify-center gap-2">
@@ -833,7 +833,7 @@
                             </div>
                             <div class="w-28">
                                 <label class="text-[11px] text-gray-600 font-bold uppercase tracking-wide mb-1 block">4-Digit PIN</label>
-                                <input type="text" v-model="newUserAuth.pin" maxlength="4" class="border border-gray-300 p-2 w-full bg-white rounded-lg focus:ring-2 outline-none font-mono font-bold text-center text-sm transition-colors" placeholder="1234">
+                                <input type="text" v-model="newUserAuth.pin" maxlength="6" class="border border-gray-300 p-2 w-full bg-white rounded-lg focus:ring-2 outline-none font-mono font-bold text-center text-sm transition-colors" placeholder="123456">
                             </div>
                         </div>
                         <div class="flex gap-6 items-start mt-1">
@@ -1269,7 +1269,7 @@
                     <span class="font-bold text-red-600">{{ devPinModal.actionLabel }}</span>
                 </p>
                 <div class="mb-4">
-                    <input type="password" v-model="devPinModal.pinInput" maxlength="8" @keyup.enter="confirmDevPinModal" class="border-2 border-purple-300 p-3 w-full rounded-xl focus:ring-4 focus:ring-purple-500/20 focus:border-purple-600 outline-none text-center text-2xl tracking-[0.4em] font-mono font-bold text-gray-800" placeholder="••••" autofocus autocomplete="new-password">
+                    <input type="password" v-model="devPinModal.pinInput" maxlength="10" @keyup.enter="confirmDevPinModal" class="border-2 border-purple-300 p-3 w-full rounded-xl focus:ring-4 focus:ring-purple-500/20 focus:border-purple-600 outline-none text-center text-2xl tracking-[0.4em] font-mono font-bold text-gray-800" placeholder="••••" autofocus autocomplete="new-password">
                     <p v-if="devPinModal.errorMsg" class="text-red-600 text-xs font-bold mt-2 text-center">{{ devPinModal.errorMsg }}</p>
                 </div>
                 <div class="flex justify-end gap-2">
