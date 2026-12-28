@@ -3,15 +3,17 @@ import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/1
 import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc, getDocs, query, where } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
 // FIREBASE INITIALIZATION
+// appId is the data path segment (artifacts/{appId}/...). It stays the same so the document layout is unchanged.
 const appId = 'tips-tracker-40710';
+// Firebase project: rredco-database (moved from tips-tracker-40710; starts empty).
 const firebaseConfig = {
-    apiKey: "AIzaSyDoYOEY21cq63oqoW50eMfHcjyOwfiEMVA",
-    authDomain: "tips-tracker-40710.firebaseapp.com",
-    projectId: "tips-tracker-40710",
-    storageBucket: "tips-tracker-40710.firebasestorage.app",
-    messagingSenderId: "785955241640",
-    appId: "1:785955241640:web:5348673ef90e13c3208c9d",
-    measurementId: "G-HG381FZG0N"
+    apiKey: "AIzaSyAslKhO_Wn2l1paJkqWj5lhxX_2YSekynk",
+    authDomain: "rredco-database.firebaseapp.com",
+    projectId: "rredco-database",
+    storageBucket: "rredco-database.firebasestorage.app",
+    messagingSenderId: "96836268607",
+    appId: "1:96836268607:web:5c0639e3b81bb8a49fbe8a",
+    measurementId: "G-QD1D5PJ0QP"
 };
 const fbApp = initializeApp(firebaseConfig);
 const db = getFirestore(fbApp);
