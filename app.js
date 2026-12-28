@@ -1525,6 +1525,7 @@ const app = createApp({
                 }
                 
                 employees.value = Array.from(parsedEmployees.values());
+                saveGlobalSettings(); // save any new names to the shared roster
                 dailyData.value = newDailyData;
                 numDays.value = 31;
                 activeTab.value = 'master';
