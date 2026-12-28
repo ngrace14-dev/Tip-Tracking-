@@ -1,21 +1,29 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc, getDocs, query, where } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-functions.js";
 
 // FIREBASE INITIALIZATION
+// appId is the data path segment (artifacts/{appId}/...). It stays the same so the document layout is unchanged.
 const appId = 'tips-tracker-40710';
+// Firebase project: rredco-database (moved from tips-tracker-40710; starts empty).
 const firebaseConfig = {
-    apiKey: "AIzaSyDoYOEY21cq63oqoW50eMfHcjyOwfiEMVA",
-    authDomain: "tips-tracker-40710.firebaseapp.com",
-    projectId: "tips-tracker-40710",
-    storageBucket: "tips-tracker-40710.firebasestorage.app",
-    messagingSenderId: "785955241640",
-    appId: "1:785955241640:web:5348673ef90e13c3208c9d",
-    measurementId: "G-HG381FZG0N"
+    apiKey: "AIzaSyAslKhO_Wn2l1paJkqWj5lhxX_2YSekynk",
+    authDomain: "rredco-database.firebaseapp.com",
+    projectId: "rredco-database",
+    storageBucket: "rredco-database.firebasestorage.app",
+    messagingSenderId: "96836268607",
+    appId: "1:96836268607:web:5c0639e3b81bb8a49fbe8a",
+    measurementId: "G-QD1D5PJ0QP"
 };
 const fbApp = initializeApp(firebaseConfig);
 const db = getFirestore(fbApp);
 const auth = getAuth(fbApp);
+const functions = getFunctions(fbApp, 'us-central1');
+// PIN checks and user administration run server-side (functions/index.js). Errors come back as
+// messages meant for the user, so they are shown as-is.
+const callFn = async (name, payload) => (await httpsCallable(functions, name)(payload)).data;
+const errorText = (err) => (err && err.message) ? err.message.replace(/^FirebaseError:\s*/, '') : 'Something went wrong. Please try again.';
 
 const { createApp, ref, computed, watch, onMounted, nextTick } = window.Vue;
 
@@ -100,6 +108,92 @@ const ensureThirtyOneDays = (dataArray) => {
         arr.push({ pool: null, hours: {}, driverTips: {} });
     }
     return arr.slice(0, 31);
+};
+
+const roundQuarterTop = (num) => Math.round(num * 4) / 4;
+const roundNickelTop = (num) => Math.round(num * 20) / 20;
+const roundCentsTop = (num) => Math.round(num * 100) / 100;
+
+// Rebuilds one archived month's totals purely from its daily entries (no totals are typed in by hand).
+// Uses the same rules as the live workspace: quarter-dollar daily tips, managers excluded from hours,
+// and the variance pool (carry-in plus this month's leftover) paid by hours at nickel rounding.
+const rebuildMonthRecord = (daysInput, emps, carryIn) => {
+    const days = ensureThirtyOneDays(daysInput);
+    const nonMgr = emps.filter(e => !e.isManager);
+
+    const calculatedTips = days.map(day => {
+        const pool = parseFloat(day?.pool) || 0;
+        let totalHours = 0;
+        nonMgr.forEach(emp => { totalHours += parseFloat(day?.hours?.[emp.id]) || 0; });
+        const rate = totalHours > 0 ? pool / totalHours : 0;
+        let totalDistributed = 0;
+        const tips = {};
+        emps.forEach(emp => {
+            const hrs = parseFloat(day?.hours?.[emp.id]) || 0;
+            if (hrs > 0 && !emp.isManager) {
+                const t = roundQuarterTop(hrs * rate);
+                tips[emp.id] = t;
+                totalDistributed += t;
+            } else {
+                tips[emp.id] = 0;
+            }
+        });
+        return { totalHours, rate, hourlyRate: rate, tips, exactPayouts: tips, roundedPayouts: tips, totalDistributed, variance: pool > 0 ? (pool - totalDistributed) : 0 };
+    });
+
+    const totalPool = days.reduce((s, d) => s + (parseFloat(d?.pool) || 0), 0);
+    const totalDistributed = calculatedTips.reduce((s, d) => s + d.totalDistributed, 0);
+    const variance = roundCentsTop(totalPool - totalDistributed);
+
+    // Variance pool settlement for this month.
+    const poolToPay = roundCentsTop((Number(carryIn) || 0) + variance);
+    const variancePayouts = {};
+    let paid = 0;
+    if (poolToPay > 0) {
+        const hoursByEmp = {};
+        let totalHours = 0;
+        nonMgr.forEach(emp => {
+            let h = 0;
+            days.forEach(d => { h += parseFloat(d?.hours?.[emp.id]) || 0; });
+            if (h > 0) { hoursByEmp[emp.id] = h; totalHours += h; }
+        });
+        if (totalHours > 0) {
+            Object.entries(hoursByEmp).forEach(([id, h]) => {
+                const share = roundNickelTop(poolToPay * h / totalHours);
+                variancePayouts[id] = share;
+                paid += share;
+            });
+        }
+    }
+    paid = roundCentsTop(paid);
+    const carryOut = roundCentsTop(poolToPay - paid);
+
+    const payouts = {};
+    const hours = {};
+    emps.forEach(emp => {
+        let t = 0;
+        let h = 0;
+        days.forEach((d, i) => {
+            t += calculatedTips[i].tips[emp.id] || 0;
+            t += parseFloat(d?.driverTips?.[emp.id]) || 0;
+            h += parseFloat(d?.hours?.[emp.id]) || 0;
+        });
+        payouts[emp.id] = roundCentsTop(t + (variancePayouts[emp.id] || 0));
+        hours[emp.id] = h;
+    });
+
+    return {
+        pool: totalPool,
+        totalDistributed,
+        variance,
+        payouts,
+        hours,
+        varianceSettled: poolToPay,
+        variancePaid: paid,
+        varianceCarried: carryOut,
+        dailyData: days,
+        calculatedTips
+    };
 };
 
 const app = createApp({
@@ -187,10 +281,11 @@ const app = createApp({
                 showAlert(`Data for ${formattedPayPeriod.value} has already been archived. To view or export it, please open the 'Multi-Year Ledger' tab.\n\nThe main workspace is intended only for your current, active pay period.`);
             } 
             else {
-                showConfirm(`You changed the active date to ${formattedPayPeriod.value}.\n\nWould you like to clear the workspace (reset all hours and tips) to start a fresh month?\n\n(Click Cancel if you are just fixing a typo in the date, or if you still need to hit the 'Archive Month' button!)`, () => {
+                showConfirm(`You changed the active date to ${formattedPayPeriod.value}.\n\nWould you like to clear the workspace to start a fresh month? The month you are leaving will be archived first.\n\n(Click Cancel if you are just fixing a typo in the date.)`, () => {
                     requireDevPin(`Clear Workspace for ${formattedPayPeriod.value}`, () => {
+                        const archiveResult = archivePreviousMonth();
                         dailyData.value = createEmptyDailyData(numDays.value);
-                        logAction("Started New Month", `DEV PIN authorized clearing workspace to begin ${formattedPayPeriod.value}.`);
+                        logAction("Started New Month", `DEV PIN authorized clearing workspace to begin ${formattedPayPeriod.value}.` + (archiveResult === 'archived' ? ` ${previousPayPeriod.value} was archived first.` : ''));
                         saveState();
                     });
                 });
@@ -246,22 +341,17 @@ const app = createApp({
         const setup2FA = ref({ isOpen: false, pin1: '', pin2: '' });
         const verify2FA = ref({ isOpen: false, personalPinInput: '' });
         const pending2FAUserPin = ref('');
-        const pending2FAUserName = computed(() => {
-            if (!pending2FAUserPin.value || !systemUsers.value[pending2FAUserPin.value]) return '';
-            return systemUsers.value[pending2FAUserPin.value].name;
-        });
-        
-        const defaultSystemUsers = {
-            '4095': { name: 'Lenay A.', access: ['Red Bluff', 'Redding'], role: 'MANAGER', personalPin: null },
-            '7444': { name: 'Tricia Kaplanis', access: ['Red Bluff', 'Redding'], role: 'ADMIN', personalPin: null },
-            '2437': { name: 'Whitney M.', access: ['Red Bluff', 'Redding'], role: 'ADMIN', personalPin: null },
-            '6032': { name: 'Kayley C.', access: ['Red Bluff', 'Redding'], role: 'ADMIN', personalPin: null },
-            '7470': { name: 'Jordyn S.', access: ['Red Bluff'], role: 'TEAM SHIFT LEAD', personalPin: null },
-            '6467': { name: 'William W.', access: ['Redding'], role: 'TEAM SHIFT LEAD', personalPin: null },
-            '0500': { name: 'Nicholas G.', access: ['Red Bluff', 'Redding'], role: 'DEV', personalPin: null }
+        const pending2FAUserName = ref('');
+
+        // User list for the admin screen: { [adminPin]: { name, role, access, hasPersonalPin } }.
+        // Loaded from the server after sign-in. PINs of other users are never sent to the browser.
+        const systemUsers = ref({});
+        const refreshSystemUsers = async () => {
+            try {
+                const res = await callFn('listUsers', {});
+                systemUsers.value = res.users || {};
+            } catch (e) { console.error(e); }
         };
-        
-        const systemUsers = ref(defaultSystemUsers);
         const sessionTimer = ref(null);
         const timeRemaining = ref(300);
 
@@ -383,6 +473,71 @@ const app = createApp({
         const masterTotalDistributed = computed(() => calculatedTips.value.reduce((sum, day) => sum + day.totalDistributed, 0));
         const masterTotalVariance = computed(() => masterTotalTips.value - masterTotalDistributed.value);
 
+        // Variance pool: leftover cents from daily rounding carry month to month.
+        // The balance carried into the live month is the carry-out of the latest archived month before it,
+        // so re-archiving a month never double-counts.
+        const carryInVariance = computed(() => {
+            if (!currentPayPeriod.value) return 0;
+            const [curYr, curMo] = currentPayPeriod.value.split('-').map(Number);
+            const curKey = curYr * 12 + curMo;
+            let bestKey = null;
+            let carry = 0;
+            Object.entries(yearlyArchives.value).forEach(([yr, months]) => {
+                Object.entries(months || {}).forEach(([mo, rec]) => {
+                    const key = Number(yr) * 12 + Number(mo);
+                    if (key < curKey && (bestKey === null || key > bestKey)) {
+                        bestKey = key;
+                        carry = Number(rec?.varianceCarried) || 0;
+                    }
+                });
+            });
+            return carry;
+        });
+
+        // Settles the variance pool for the live month. Paid out in cents-rounded-to-nickel shares by total hours
+        // (managers excluded). A shortfall is not paid; it carries forward and reduces the next payout.
+        const liveMonthHasData = computed(() => dailyData.value.some(day =>
+            (parseFloat(day?.pool) || 0) > 0 || Object.values(day?.hours || {}).some(h => (parseFloat(h) || 0) > 0)
+        ));
+
+        const livePeriodArchived = computed(() => {
+            if (!currentPayPeriod.value) return false;
+            const [y, m] = currentPayPeriod.value.split('-');
+            return !!yearlyArchives.value[y]?.[parseInt(m, 10)];
+        });
+
+        const varianceSettlement = computed(() => {
+            // An archived month that has been cleared has already settled its variance in its archive record.
+            if (livePeriodArchived.value && !liveMonthHasData.value) {
+                return { poolToPay: 0, payouts: {}, paid: 0, carryOut: 0 };
+            }
+            const poolToPay = Math.round((carryInVariance.value + masterTotalVariance.value) * 100) / 100;
+            const payouts = {};
+            let paid = 0;
+            if (poolToPay > 0) {
+                const hoursByEmp = {};
+                let totalHours = 0;
+                employees.value.forEach(emp => {
+                    if (emp.isManager) return;
+                    let h = 0;
+                    dailyData.value.forEach(day => { h += parseFloat(day?.hours?.[emp.id]) || 0; });
+                    if (h > 0) {
+                        hoursByEmp[emp.id] = h;
+                        totalHours += h;
+                    }
+                });
+                if (totalHours > 0) {
+                    Object.entries(hoursByEmp).forEach(([id, h]) => {
+                        const share = Math.round((poolToPay * h / totalHours) * 20) / 20;
+                        payouts[id] = share;
+                        paid += share;
+                    });
+                }
+            }
+            const carryOut = Math.round((poolToPay - paid) * 100) / 100;
+            return { poolToPay, payouts, paid: Math.round(paid * 100) / 100, carryOut };
+        });
+
         const monthlyStats = computed(() => {
             const finalPayouts = {};
             sortedEmployees.value.forEach(emp => {
@@ -391,7 +546,8 @@ const app = createApp({
                     empTotal += calculatedTips.value[dayIndex]?.tips?.[emp.id] || 0;
                     empTotal += parseFloat(day?.driverTips?.[emp.id]) || 0;
                 });
-                finalPayouts[emp.id] = empTotal;
+                empTotal += varianceSettlement.value.payouts[emp.id] || 0;
+                finalPayouts[emp.id] = Math.round(empTotal * 100) / 100;
             });
             return {
                 finalPayouts,
@@ -597,41 +753,239 @@ const app = createApp({
             loadSiteData();
         };
 
-        const archiveCurrentMonth = () => {
-            if (!currentPayPeriod.value) return showAlert("Please select a pay period first.");
+        // Writes the live month into the archive. Returns 'archived', 'empty' (no data, nothing written)
+        // or 'empty-kept' (no data, but an archive already exists, so it is left untouched).
+        const archiveMonthRecord = () => {
+            if (!currentPayPeriod.value) return 'empty';
             const [year, monthStr] = currentPayPeriod.value.split('-');
             const monthIdx = parseInt(monthStr, 10);
 
-            showConfirm(`Archive ${formattedPayPeriod.value} data (including full 31-day breakdown) into the Multi-Year Master Ledger?`, () => {
-                if (!yearlyArchives.value[year]) {
-                    yearlyArchives.value[year] = {};
-                }
+            if (!liveMonthHasData.value) {
+                return yearlyArchives.value[year]?.[monthIdx] ? 'empty-kept' : 'empty';
+            }
 
-                const monthPayouts = {};
-                const monthHours = {};
+            if (!yearlyArchives.value[year]) {
+                yearlyArchives.value[year] = {};
+            }
 
-                employees.value.forEach(emp => {
-                    monthPayouts[emp.id] = monthlyStats.value.finalPayouts[emp.id] || 0;
-                    let totalH = 0;
-                    dailyData.value.forEach(day => {
-                        totalH += parseFloat(day?.hours?.[emp.id]) || 0;
-                    });
-                    monthHours[emp.id] = totalH;
+            const monthPayouts = {};
+            const monthHours = {};
+
+            employees.value.forEach(emp => {
+                monthPayouts[emp.id] = monthlyStats.value.finalPayouts[emp.id] || 0;
+                let totalH = 0;
+                dailyData.value.forEach(day => {
+                    totalH += parseFloat(day?.hours?.[emp.id]) || 0;
                 });
+                monthHours[emp.id] = totalH;
+            });
 
-                yearlyArchives.value[year][monthIdx] = {
-                    pool: masterTotalTips.value,
-                    totalDistributed: masterTotalDistributed.value,
-                    variance: masterTotalVariance.value,
-                    payouts: monthPayouts,
-                    hours: monthHours,
-                    dailyData: JSON.parse(JSON.stringify(dailyData.value)),
-                    calculatedTips: JSON.parse(JSON.stringify(calculatedTips.value)),
-                    archivedAt: new Date().toISOString()
-                };
+            yearlyArchives.value[year][monthIdx] = {
+                pool: masterTotalTips.value,
+                totalDistributed: masterTotalDistributed.value,
+                variance: masterTotalVariance.value,
+                payouts: monthPayouts,
+                hours: monthHours,
+                varianceSettled: varianceSettlement.value.poolToPay,
+                variancePaid: varianceSettlement.value.paid,
+                varianceCarried: varianceSettlement.value.carryOut,
+                dailyData: JSON.parse(JSON.stringify(dailyData.value)),
+                calculatedTips: JSON.parse(JSON.stringify(calculatedTips.value)),
+                archivedAt: new Date().toISOString()
+            };
 
-                logAction('Archived Month', `Archived ${formattedPayPeriod.value} with complete daily records into Multi-Year Master Ledger.`);
-                saveState();
+            logAction('Archived Month', `Archived ${formattedPayPeriod.value} with complete daily records into Multi-Year Master Ledger.`);
+            saveState();
+            return 'archived';
+        };
+
+        // Remembers the period before the month picker changes, so clearing a month can archive the month being left.
+        const previousPayPeriod = ref('');
+        const rememberPeriod = () => { previousPayPeriod.value = currentPayPeriod.value; };
+
+        const archivePreviousMonth = () => {
+            const newPeriod = currentPayPeriod.value;
+            const oldPeriod = previousPayPeriod.value;
+            if (!oldPeriod || oldPeriod === newPeriod) return 'empty';
+            currentPayPeriod.value = oldPeriod;
+            const result = archiveMonthRecord();
+            currentPayPeriod.value = newPeriod;
+            return result;
+        };
+
+        // ---- Archived month editing, automatic recalculation and change history ----
+        const AUDIT_COLLECTION = 'sundial_archive_audit';
+        const archiveEdit = ref(null);
+        const archiveHistory = ref(null);
+
+        const monthLabelFor = (year, monthIdx) => new Date(Number(year), Number(monthIdx) - 1).toLocaleString('default', { month: 'long', year: 'numeric' });
+
+        // Carry-out of the latest archived month before the given period (the balance that rolls into it).
+        const carryBeforePeriod = (year, monthIdx) => {
+            const curKey = Number(year) * 12 + Number(monthIdx);
+            let bestKey = null;
+            let carry = 0;
+            Object.entries(yearlyArchives.value).forEach(([yr, months]) => {
+                Object.entries(months || {}).forEach(([mo, rec]) => {
+                    const key = Number(yr) * 12 + Number(mo);
+                    if (key < curKey && (bestKey === null || key > bestKey)) {
+                        bestKey = key;
+                        carry = Number(rec?.varianceCarried) || 0;
+                    }
+                });
+            });
+            return carry;
+        };
+
+        const archivedMonthsInOrder = () => {
+            const list = [];
+            Object.entries(yearlyArchives.value).forEach(([yr, months]) => {
+                Object.entries(months || {}).forEach(([mo, rec]) => {
+                    if (rec) list.push({ year: yr, monthIdx: Number(mo), key: Number(yr) * 12 + Number(mo) });
+                });
+            });
+            return list.sort((a, b) => a.key - b.key);
+        };
+
+        const openArchiveEditor = (year, monthIdx) => {
+            if (!hasPermissionAccess.value) return showAlert("Only managers and above can edit archived months.");
+            const rec = yearlyArchives.value[year]?.[monthIdx];
+            if (!rec) return;
+            const draftDays = ensureThirtyOneDays(JSON.parse(JSON.stringify(rec.dailyData || [])));
+            draftDays.forEach(d => {
+                if (!d.hours) d.hours = {};
+                if (!d.driverTips) d.driverTips = {};
+            });
+            archiveEdit.value = { year: String(year), monthIdx: Number(monthIdx), label: monthLabelFor(year, monthIdx), draftDays, selectedDay: 1, reason: '', error: '' };
+        };
+
+        const closeArchiveEditor = () => { archiveEdit.value = null; };
+        const closeArchiveHistory = () => { archiveHistory.value = null; };
+
+        const snapshotForAudit = (rec) => JSON.stringify({
+            pool: rec.pool,
+            totalDistributed: rec.totalDistributed,
+            variance: rec.variance,
+            payouts: rec.payouts,
+            hours: rec.hours,
+            varianceSettled: rec.varianceSettled,
+            variancePaid: rec.variancePaid,
+            varianceCarried: rec.varianceCarried,
+            dailyData: rec.dailyData
+        });
+
+        const parseAuditSnap = (s) => { try { return JSON.parse(s) || {}; } catch (e) { return {}; } };
+
+        const auditSummary = (entry) => {
+            const b = parseAuditSnap(entry.before);
+            const a = parseAuditSnap(entry.after);
+            const sumPayouts = (o) => Object.values(o || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+            return `Pool ${formatCurrency(b.pool)} → ${formatCurrency(a.pool)} · Payouts ${formatCurrency(sumPayouts(b.payouts))} → ${formatCurrency(sumPayouts(a.payouts))} · Carried out ${formatCurrency(b.varianceCarried)} → ${formatCurrency(a.varianceCarried)}`;
+        };
+
+        const saveArchiveEdit = () => {
+            const ed = archiveEdit.value;
+            if (!ed) return;
+            const reason = (ed.reason || '').trim();
+            if (reason.length < 5) { ed.error = 'Enter a reason for this change (at least 5 characters).'; return; }
+            if (!isDbConnected.value || !auth.currentUser) { ed.error = 'Not connected to the cloud database. Try again in a moment.'; return; }
+            ed.error = '';
+            showConfirm(`Save changes to ${ed.label}? Archived months after it will be recalculated automatically. Every change is recorded in the change history.`, () => commitArchiveEdit(ed, reason));
+        };
+
+        const commitArchiveEdit = async (ed, reason) => {
+            const emps = sortedEmployees.value;
+            const siteId = activeSite.value.replace(/\s+/g, '').toLowerCase();
+            const who = loggedInUser.value || 'Unknown';
+            const when = new Date().toISOString();
+            const changes = [];
+
+            const targetBefore = yearlyArchives.value[ed.year][ed.monthIdx];
+            const targetRebuilt = rebuildMonthRecord(ed.draftDays, emps, carryBeforePeriod(ed.year, ed.monthIdx));
+            changes.push({
+                year: ed.year, monthIdx: ed.monthIdx, action: 'edit', reason,
+                before: targetBefore,
+                after: { ...targetBefore, ...targetRebuilt, archivedAt: targetBefore.archivedAt, editedAt: when }
+            });
+
+            let carry = targetRebuilt.varianceCarried;
+            const targetKey = Number(ed.year) * 12 + ed.monthIdx;
+            archivedMonthsInOrder().filter(m => m.key > targetKey).forEach(m => {
+                const rec = yearlyArchives.value[m.year][m.monthIdx];
+                const rebuilt = rebuildMonthRecord(rec.dailyData, emps, carry);
+                const changed = ['pool', 'variance', 'varianceSettled', 'variancePaid', 'varianceCarried']
+                    .some(k => (Number(rec[k]) || 0) !== (Number(rebuilt[k]) || 0))
+                    || JSON.stringify(rec.payouts) !== JSON.stringify(rebuilt.payouts);
+                if (changed) {
+                    changes.push({
+                        year: m.year, monthIdx: m.monthIdx, action: 'recalculate',
+                        reason: `Automatic recalculation after ${ed.label} changed: ${reason}`,
+                        before: rec,
+                        after: { ...rec, ...rebuilt, archivedAt: rec.archivedAt, recalculatedAt: when }
+                    });
+                }
+                carry = rebuilt.varianceCarried;
+            });
+
+            // Write every change to the audit trail first. If any write fails, nothing is applied.
+            try {
+                const auditCol = collection(db, 'artifacts', appId, 'public', 'data', AUDIT_COLLECTION);
+                for (const ch of changes) {
+                    await addDoc(auditCol, {
+                        site: siteId,
+                        siteName: activeSite.value,
+                        year: String(ch.year),
+                        month: Number(ch.monthIdx),
+                        action: ch.action,
+                        user: who,
+                        timestamp: when,
+                        reason: ch.reason,
+                        before: snapshotForAudit(ch.before),
+                        after: snapshotForAudit(ch.after)
+                    });
+                }
+            } catch (e) {
+                console.error("Audit write failed:", e);
+                ed.error = 'Could not write the change history, so nothing was changed. Check the connection and try again.';
+                return;
+            }
+
+            changes.forEach(ch => { yearlyArchives.value[ch.year][ch.monthIdx] = ch.after; });
+            const recalcCount = changes.length - 1;
+            logAction('Edited Archived Month', `${ed.label}: ${reason}. ${recalcCount} later archived month(s) recalculated.`);
+            saveState();
+            archiveEdit.value = null;
+            showAlert(`${ed.label} updated. ${changes.length} record(s) changed and logged in the change history.`);
+        };
+
+        const openArchiveHistory = async (year, monthIdx) => {
+            if (!isDbConnected.value || !auth.currentUser) return showAlert("Not connected to the cloud database.");
+            const siteId = activeSite.value.replace(/\s+/g, '').toLowerCase();
+            try {
+                const q = query(
+                    collection(db, 'artifacts', appId, 'public', 'data', AUDIT_COLLECTION),
+                    where('site', '==', siteId),
+                    where('year', '==', String(year)),
+                    where('month', '==', Number(monthIdx))
+                );
+                const snap = await getDocs(q);
+                const entries = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+                archiveHistory.value = { year: String(year), monthIdx: Number(monthIdx), label: monthLabelFor(year, monthIdx), entries };
+            } catch (e) {
+                console.error(e);
+                showAlert("Could not load the change history.");
+            }
+        };
+
+        const archiveCurrentMonth = () => {
+            if (!currentPayPeriod.value) return showAlert("Please select a pay period first.");
+            const [year] = currentPayPeriod.value.split('-');
+
+            showConfirm(`Archive ${formattedPayPeriod.value} data (including full 31-day breakdown) into the Multi-Year Master Ledger?`, () => {
+                if (archiveMonthRecord() !== 'archived') {
+                    return showAlert(`${formattedPayPeriod.value} has no data to archive.`);
+                }
                 activeTab.value = 'multiyear';
                 selectedArchiveYear.value = year;
                 showAlert(`${formattedPayPeriod.value} has been archived with full 31-day daily tracking!`);
@@ -699,28 +1053,17 @@ const app = createApp({
             devPinModal.value.onAuthorized = null;
         };
 
-        const confirmDevPinModal = () => {
+        const confirmDevPinModal = async () => {
             const entered = devPinModal.value.pinInput.trim();
-            if (!entered) {
-                devPinModal.value.errorMsg = "Please enter the DEV PIN code.";
+            if (!/^\d{10}$/.test(entered)) {
+                devPinModal.value.errorMsg = "Enter the DEV account's 10-digit PIN (6-digit Admin PIN followed by 4-digit Personal PIN).";
                 return;
             }
 
-            let isAuthorizedDev = false;
-            Object.entries(systemUsers.value).forEach(([basePin, user]) => {
-                if (user && user.role === 'DEV') {
-                    if (user.personalPin) {
-                        if (entered === basePin || entered === user.personalPin || entered === (basePin + user.personalPin)) {
-                            isAuthorizedDev = true;
-                        }
-                    } else if (entered === basePin) {
-                        isAuthorizedDev = true;
-                    }
-                }
-            });
-
-            if (!isAuthorizedDev) {
-                devPinModal.value.errorMsg = "Invalid DEV PIN. Data clearing requires DEV authorization.";
+            try {
+                await callFn('verifyDevPin', { adminPin: entered.substring(0, 6), personalPin: entered.substring(6) });
+            } catch (err) {
+                devPinModal.value.errorMsg = errorText(err);
                 devPinModal.value.pinInput = '';
                 return;
             }
@@ -758,18 +1101,20 @@ const app = createApp({
             }
         };
 
-        const PIN_RESET_VERSION = 'v3_two_layer_2fa_reset';
-
         const resetPersonalPin = (pin) => {
             const targetUser = systemUsers.value[pin];
             if (!targetUser) return;
             if (ROLE_TIERS[targetUser.role] > currentUserRoleLevel.value) {
                 return showAlert("Unauthorized. You cannot reset a user with higher clearance.");
             }
-            showConfirm(`Are you sure you want to reset the 2FA personal PIN for ${targetUser.name}? Their next sign-in will be treated as a first-time login.`, () => {
-                systemUsers.value[pin].personalPin = null;
+            showConfirm(`Are you sure you want to reset the 2FA personal PIN for ${targetUser.name}? Their next sign-in will be treated as a first-time login.`, async () => {
+                try {
+                    await callFn('resetPersonalPin', { pin });
+                } catch (err) {
+                    return showAlert(errorText(err));
+                }
                 logAction("2FA Reset", `Admin reset the personal PIN for user ${targetUser.name}. User forced to re-initialize 2FA as a first-time user.`);
-                saveGlobalSettings();
+                await refreshSystemUsers();
                 if (currentUserData.value?.pin === pin) {
                     forceLock("Session locked. Your 2FA PIN was reset; please sign in again as a first-time user.");
                 }
@@ -781,24 +1126,13 @@ const app = createApp({
                 return showAlert("Unauthorized. Only Admin or Dev users can reset all user PINs.");
             }
             showConfirm("Are you sure you want to reset ALL users' 2FA PINs? Every user (including you) will be treated as a first-time sign-in on their next login. No employee roster or tip data will be affected.", async () => {
-                const updatedUsers = {};
-                Object.keys(defaultSystemUsers).forEach(pin => {
-                    updatedUsers[pin] = { ...defaultSystemUsers[pin], personalPin: null };
-                });
-                Object.keys(systemUsers.value).forEach(pin => {
-                    updatedUsers[pin] = {
-                        ...systemUsers.value[pin],
-                        personalPin: null
-                    };
-                });
-                Object.keys(defaultSystemUsers).forEach(pin => {
-                    updatedUsers[pin].role = defaultSystemUsers[pin].role;
-                    updatedUsers[pin].access = defaultSystemUsers[pin].access;
-                    updatedUsers[pin].personalPin = null;
-                });
-                systemUsers.value = updatedUsers;
-                logAction("Global 2FA Reset", "All user PINs were reset to first-time sign-in status.");
-                await saveGlobalSettings();
+                try {
+                    const res = await callFn('resetAllPersonalPins', {});
+                    logAction("Global 2FA Reset", `All user Personal PINs were reset to first-time sign-in status (${res.count}).`);
+                } catch (err) {
+                    return showAlert(errorText(err));
+                }
+                await refreshSystemUsers();
                 showAlert("All user PINs have been reset to first-time sign-in status.");
             });
         };
@@ -824,93 +1158,73 @@ const app = createApp({
             editingPin.value = null;
         };
 
-        const saveSystemUser = () => {
+        const saveSystemUser = async () => {
             const newPin = newUserAuth.value.pin.trim();
             const name = newUserAuth.value.name.trim();
             const targetRole = newUserAuth.value.role;
 
-            if (newPin.length !== 4 || isNaN(newPin)) return showAlert("PIN must be exactly 4 digits.");
+            if (!/^\d{6}$/.test(newPin)) return showAlert("Admin PIN must be exactly 6 digits.");
             if (!name) return showAlert("Please enter a name for the user.");
-            
-            if (ROLE_TIERS[targetRole] >= currentUserRoleLevel.value) {
-                return showAlert("Unauthorized. You cannot assign a role equal to or higher than your own clearance.");
-            }
-            
-            if (editingPin.value) {
-                const existingTargetUser = systemUsers.value[editingPin.value];
-                if (ROLE_TIERS[existingTargetUser.role] >= currentUserRoleLevel.value) {
-                    return showAlert("Unauthorized. You cannot edit a user with equal or higher clearance.");
-                }
-                if (newPin !== editingPin.value && systemUsers.value[newPin]) {
-                    return showAlert("This new PIN is already in use by another account.");
-                }
-            } else {
-                if (systemUsers.value[newPin]) return showAlert("This PIN is already in use by another account.");
-            }
-            
+
             const access = [];
             if (newUserAuth.value.accessRB) access.push('Red Bluff');
             if (newUserAuth.value.accessRD) access.push('Redding');
-            
             if (access.length === 0) return showAlert("User must have access to at least one site.");
 
-            const userData = {
-                name: name,
-                access: access,
-                role: targetRole,
-                personalPin: editingPin.value ? systemUsers.value[editingPin.value].personalPin : null
-            };
+            const wasEditing = editingPin.value;
+            try {
+                // The server checks clearance, PIN uniqueness, and keeps the existing Personal PIN.
+                await callFn('saveUser', { editingPin: wasEditing || null, pin: newPin, name, role: targetRole, access });
+            } catch (err) {
+                return showAlert(errorText(err));
+            }
 
-            if (editingPin.value) {
-                if (newPin !== editingPin.value) {
-                    delete systemUsers.value[editingPin.value];
-                }
-                systemUsers.value[newPin] = userData;
+            if (wasEditing) {
                 logAction("User Edited", `Updated system access for ${name} (PIN: ${newPin}).`);
-                
-                if (editingPin.value === currentUserData.value?.pin) {
+                if (wasEditing === currentUserData.value?.pin) {
                     if (newPin !== currentUserData.value.pin) {
                         forceLock("Session locked. You modified your own PIN and must sign back in.");
                         cancelEdit();
                         return;
                     } else {
-                        currentUserData.value = { ...userData, pin: newPin };
+                        currentUserData.value = { ...currentUserData.value, name, access, role: targetRole };
                     }
                 }
             } else {
-                systemUsers.value[newPin] = userData;
                 logAction("User Added", `Created system access for ${name}.`);
             }
-            
+
             cancelEdit();
+            await refreshSystemUsers();
         };
 
         const removeSystemUser = (pin, name) => {
             const targetUser = systemUsers.value[pin];
+            if (!targetUser) return;
             if (ROLE_TIERS[targetUser.role] >= currentUserRoleLevel.value) {
                 return showAlert("Unauthorized. You cannot remove a user with equal or higher clearance.");
             }
-            showConfirm(`Are you sure you want to revoke system access for ${name}?`, () => {
-                delete systemUsers.value[pin];
+            showConfirm(`Are you sure you want to revoke system access for ${name}?`, async () => {
+                try {
+                    await callFn('removeUser', { pin });
+                } catch (err) {
+                    return showAlert(errorText(err));
+                }
                 logAction("User Revoked", `Removed system access for ${name}.`);
+                await refreshSystemUsers();
             });
         };
 
         // --- WATCHERS FOR GLOBAL SETTINGS & SHARED ROSTER ---
-        watch(systemUsers, async () => {
-            if (!isDbConnected.value || !auth.currentUser) return;
-            try { await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), { systemUsers: systemUsers.value, extensions: extensions.value, employees: employees.value }, { merge: true }); } catch (e) { console.error(e); }
-        }, { deep: true });
-
         watch(extensions, async () => {
             if (!isDbConnected.value || !auth.currentUser) return;
-            try { await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), { systemUsers: systemUsers.value, extensions: extensions.value, employees: employees.value }, { merge: true }); } catch (e) { console.error(e); }
+            try { await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), { extensions: extensions.value, employees: employees.value }, { merge: true }); } catch (e) { console.error(e); }
         }, { deep: true });
 
         // Synchronize shared employee roster globally
         watch(employees, async () => {
             if (!isDbConnected.value || !auth.currentUser) return;
-            try { await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), { systemUsers: systemUsers.value, extensions: extensions.value, employees: employees.value }, { merge: true }); } catch (e) { console.error(e); }
+            try { await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), { extensions: extensions.value, employees: employees.value }, { merge: true }); } catch (e) { console.error(e); }
         }, { deep: true });
 
         const launchExtension = (ext) => {
@@ -1571,71 +1885,70 @@ const app = createApp({
             startSessionTimer();
         };
 
-        const handleLogin = () => {
-            let parsedPin = pinInput.value.trim();
-            
-            if (parsedPin.length === 8) {
-                const basePin = parsedPin.substring(0, 4);
-                const persPin = parsedPin.substring(4, 8);
-                const matchedUser = systemUsers.value[basePin];
-                
-                if (matchedUser) {
-                    if (!matchedUser.personalPin) {
-                        pending2FAUserPin.value = basePin;
-                        setup2FA.value.isOpen = true;
-                        setup2FA.value.pin1 = '';
-                        setup2FA.value.pin2 = '';
-                    } else if (matchedUser.personalPin === persPin) {
-                        finalizeLogin(matchedUser, basePin);
-                    } else {
-                        showAlert("Incorrect Personal PIN. Access Denied.");
-                    }
-                } else {
-                    showAlert("Unrecognized Admin PIN. Access Denied.");
-                }
-            } 
-            else if (parsedPin.length === 4) {
-                const matchedUser = systemUsers.value[parsedPin];
-                if (matchedUser) {
-                    pending2FAUserPin.value = parsedPin;
-                    if (matchedUser.personalPin) {
-                        verify2FA.value.isOpen = true;
-                        verify2FA.value.personalPinInput = '';
-                    } else {
-                        setup2FA.value.isOpen = true;
-                        setup2FA.value.pin1 = '';
-                        setup2FA.value.pin2 = '';
-                    }
-                } else {
-                    showAlert("Incorrect Admin PIN. Access Denied.");
-                }
-            } else {
-                showAlert("Please enter your 4-digit Admin PIN to identify your account.");
-            }
+        // Signs the browser in as the verified user (custom token from the server), then opens the session.
+        const completeSignIn = async (result) => {
+            await signInWithCustomToken(auth, result.customToken);
+            finalizeLogin(result.user, result.user.adminPin);
+            await refreshSystemUsers();
+        };
+
+        const openSetupFor = (adminPin, name) => {
+            pending2FAUserPin.value = adminPin;
+            pending2FAUserName.value = name || '';
+            setup2FA.value.isOpen = true;
+            setup2FA.value.pin1 = '';
+            setup2FA.value.pin2 = '';
+        };
+
+        const handleLogin = async () => {
+            const entered = pinInput.value.trim();
             pinInput.value = '';
+            if (!/^\d{6}$|^\d{10}$/.test(entered)) {
+                showAlert("Please enter your 10-digit PIN to sign in. First-time sign-in: enter your 6-digit Admin PIN.");
+                nextTick(() => lucide.createIcons());
+                return;
+            }
+            const adminPin = entered.substring(0, 6);
+            const personalPin = entered.length === 10 ? entered.substring(6) : null;
+            try {
+                const res = await callFn('verifyLogin', { adminPin, personalPin });
+                if (res.status === 'setup_required') {
+                    openSetupFor(adminPin, res.name);
+                } else if (res.status === 'personal_pin_required') {
+                    showAlert("Sign-in requires your 10-digit PIN: your 6-digit Admin PIN followed by your 4-digit Personal PIN.");
+                } else if (res.status === 'ok') {
+                    await completeSignIn(res);
+                }
+            } catch (err) {
+                showAlert(errorText(err));
+            }
             nextTick(() => lucide.createIcons());
         };
 
-        const verifyPersonalPinLogin = () => {
-            const basePin = pending2FAUserPin.value;
-            const persPin = verify2FA.value.personalPinInput.trim();
-            const matchedUser = systemUsers.value[basePin];
-
-            if (!matchedUser) {
+        const verifyPersonalPinLogin = async () => {
+            const adminPin = pending2FAUserPin.value;
+            const personalPin = verify2FA.value.personalPinInput.trim();
+            if (!adminPin) {
                 cancel2FALayer();
-                return showAlert("Session expired or user not found. Please enter your Admin PIN again.");
+                return showAlert("Session expired. Please enter your Admin PIN again.");
             }
-            if (persPin.length !== 4 || isNaN(persPin)) {
+            if (!/^\d{4}$/.test(personalPin)) {
                 return showAlert("Please enter your 4-digit Personal PIN.");
             }
-            if (matchedUser.personalPin === persPin) {
-                verify2FA.value.isOpen = false;
+            try {
+                const res = await callFn('verifyLogin', { adminPin, personalPin });
                 verify2FA.value.personalPinInput = '';
-                pending2FAUserPin.value = '';
-                finalizeLogin(matchedUser, basePin);
-            } else {
+                if (res.status === 'ok') {
+                    verify2FA.value.isOpen = false;
+                    pending2FAUserPin.value = '';
+                    await completeSignIn(res);
+                } else if (res.status === 'setup_required') {
+                    verify2FA.value.isOpen = false;
+                    openSetupFor(adminPin, res.name);
+                }
+            } catch (err) {
                 verify2FA.value.personalPinInput = '';
-                showAlert("Incorrect Personal PIN for " + matchedUser.name + ". Access Denied.");
+                showAlert(errorText(err));
             }
         };
 
@@ -1650,36 +1963,24 @@ const app = createApp({
             nextTick(() => lucide.createIcons());
         };
 
-        const save2FASetup = () => {
+        const save2FASetup = async () => {
             if (setup2FA.value.pin1.length !== 4 || isNaN(setup2FA.value.pin1)) {
                 return showAlert("Personal PIN must be exactly 4 digits.");
             }
             if (setup2FA.value.pin1 !== setup2FA.value.pin2) {
                 return showAlert("PINs do not match. Please try again.");
             }
-            
-            const basePin = pending2FAUserPin.value;
-            systemUsers.value[basePin].personalPin = setup2FA.value.pin1;
-            
-            setup2FA.value.isOpen = false;
-            pending2FAUserPin.value = '';
-            saveGlobalSettings();
-            logAction("2FA Setup", `User configured their 4-digit personal PIN for the first time.`);
-            finalizeLogin(systemUsers.value[basePin], basePin);
-        };
-
-        const quickLogin = (pinOrRole) => {
-            let pin = pinOrRole;
-            let user = systemUsers.value[pinOrRole];
-            if (!user) {
-                const entry = Object.entries(systemUsers.value).find(([k, u]) => u.role === pinOrRole);
-                if (entry) {
-                    pin = entry[0];
-                    user = entry[1];
-                }
-            }
-            if (user) {
-                finalizeLogin(user, pin);
+            const adminPin = pending2FAUserPin.value;
+            try {
+                const res = await callFn('setupPersonalPin', { adminPin, personalPin: setup2FA.value.pin1 });
+                setup2FA.value.isOpen = false;
+                setup2FA.value.pin1 = '';
+                setup2FA.value.pin2 = '';
+                pending2FAUserPin.value = '';
+                await completeSignIn(res);
+                logAction("2FA Setup", `User configured their 4-digit personal PIN for the first time.`);
+            } catch (err) {
+                showAlert(errorText(err));
             }
         };
 
@@ -1687,8 +1988,6 @@ const app = createApp({
             if (!isDbConnected.value || !auth.currentUser) return;
             try {
                 await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), {
-                    systemUsers: systemUsers.value,
-                    pinResetVersion: PIN_RESET_VERSION,
                     extensions: extensions.value,
                     employees: employees.value
                 }, { merge: true });
@@ -1751,10 +2050,11 @@ const app = createApp({
         };
 
         const clearData = () => {
-            showConfirm(`Are you sure you want to wipe all hours and tip pools for the current active pay period (${formattedPayPeriod.value})?`, () => {
+            showConfirm(`Are you sure you want to clear all hours and tip pools for the current active pay period (${formattedPayPeriod.value})? The month is archived first, so its totals stay in the Multi-Year Ledger.`, () => {
                 requireDevPin(`Reset Pay Period Data (${formattedPayPeriod.value})`, () => {
+                    const archiveResult = archiveMonthRecord();
                     dailyData.value = createEmptyDailyData(31);
-                    logAction("Cleared Month Data", `DEV PIN authorized wiping all active hours and tip pools for ${formattedPayPeriod.value}.`);
+                    logAction("Cleared Month Data", `DEV PIN authorized wiping all active hours and tip pools for ${formattedPayPeriod.value}.` + (archiveResult === 'archived' ? ' Month was archived first.' : ''));
                     saveState();
                 });
             });
@@ -2223,45 +2523,17 @@ const app = createApp({
                 return;
             }
 
-            // Global settings listener (Loads systemUsers, extensions, and the shared employee roster)
+            // Global settings listener (extensions and the shared employee roster).
+            // The user list and PINs are not stored here; they live server-side (pinVault).
             onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), (docSnap) => {
                 if (docSnap.exists()) {
                     const data = docSnap.data();
                     if (data.extensions) extensions.value = data.extensions;
                     if (data.employees) employees.value = sanitizeEmployees(data.employees);
-
-                    if (data.pinResetVersion !== PIN_RESET_VERSION) {
-                        const resetUsers = { ...defaultSystemUsers };
-                        if (data.systemUsers && typeof data.systemUsers === 'object') {
-                            Object.keys(data.systemUsers).forEach(pin => {
-                                resetUsers[pin] = {
-                                    ...data.systemUsers[pin],
-                                    personalPin: null
-                                };
-                            });
-                        }
-                        Object.keys(defaultSystemUsers).forEach(pin => {
-                            resetUsers[pin] = {
-                                ...(resetUsers[pin] || defaultSystemUsers[pin]),
-                                role: defaultSystemUsers[pin].role,
-                                access: defaultSystemUsers[pin].access,
-                                personalPin: null
-                            };
-                        });
-                        systemUsers.value = resetUsers;
-                        setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), {
-                            systemUsers: resetUsers,
-                            pinResetVersion: PIN_RESET_VERSION
-                        }, { merge: true });
-                    } else if (data.systemUsers) {
-                        systemUsers.value = data.systemUsers;
-                    }
                 } else {
                     employees.value = defaultInitialEmployees;
 
                     setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sundial_globals', 'settings'), {
-                        systemUsers: defaultSystemUsers,
-                        pinResetVersion: PIN_RESET_VERSION,
                         extensions: [],
                         employees: defaultInitialEmployees
                     });
@@ -2290,10 +2562,11 @@ const app = createApp({
         return {
             isDbConnected, activeSite, switchSite, numDays, employees, sortedAllEmployees, sortedEmployees, driverEmployees, dailyData, activeTab, masterDisplayMode,
             showEmployeeModal, showPermissionsModal, showExtensionModal, showPayrollModal, showTimeoutModal,
-            newEmp, newUserAuth, editingPin, historyIndex, calculatedTips, monthlyStats,
+            newEmp, newUserAuth, editingPin, historyIndex, calculatedTips, monthlyStats, carryInVariance, varianceSettlement, rememberPeriod,
+            archiveEdit, archiveHistory, openArchiveEditor, closeArchiveEditor, saveArchiveEdit, openArchiveHistory, closeArchiveHistory, auditSummary,
             masterTotalTips, masterTotalDistributed, masterTotalVariance,
             getDailyActiveEmployees, getDailyActiveDrivers, toggleEmployeeSite,
-            addEmployee, removeEmployee, clearData, nukeAllData, exportToExcel, undo, pushHistory, generateMockData, quickLogin,
+            addEmployee, removeEmployee, clearData, nukeAllData, exportToExcel, undo, pushHistory, generateMockData,
             formatCurrency, formatCurrencyBlanks, getHourInputClass, getDriverTipInputClass,
             modal, closeModal, confirmModal, devPinModal, requireDevPin, closeDevPinModal, confirmDevPinModal, formatFirstName, isFullTimeId,
             loggedInUser, isManagerUnlocked, currentUserAccess, isDevUser, hasPermissionAccess, hasRoleAccess, pinInput, handleLogin, forceLock,

@@ -1,0 +1,16 @@
+{
+  "name": "tip-tracker-functions",
+  "private": true,
+  "main": "index.js",
+  "engines": {
+    "node": "20"
+  },
+  "scripts": {
+    "seed": "node scripts/seed-users.js seed/users.local.json",
+    "add-user": "node scripts/add-user.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.6.0",
+    "firebase-functions": "^6.0.1"
+  }
+}

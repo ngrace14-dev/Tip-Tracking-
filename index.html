@@ -36,7 +36,7 @@
                 </div>
                 <div v-if="isManagerUnlocked" class="flex items-center gap-1.5 text-xs">
                     <span class="text-green-100 font-medium">Period:</span>
-                    <input type="month" v-model="currentPayPeriod" @change="handlePeriodChange" class="bg-black/20 hover:bg-black/30 border border-white/20 rounded px-2 py-0.5 text-white outline-none cursor-pointer transition-colors" style="color-scheme: dark;" :disabled="!isManagerUnlocked">
+                    <input type="month" v-model="currentPayPeriod" @focus="rememberPeriod" @change="handlePeriodChange" class="bg-black/20 hover:bg-black/30 border border-white/20 rounded px-2 py-0.5 text-white outline-none cursor-pointer transition-colors" style="color-scheme: dark;" :disabled="!isManagerUnlocked">
                 </div>
             </div>
 
@@ -63,17 +63,6 @@
                         <div class="flex items-center gap-2 cursor-pointer py-1">
                             <i data-lucide="user" class="w-4 h-4 text-white"></i> 
                             <span class="text-sm font-bold text-white">{{ loggedInUser }}</span>
-                        </div>
-                        <div v-if="isDevUser" class="absolute top-full right-0 mt-1 w-48 bg-white text-gray-800 rounded-lg shadow-xl border border-gray-200 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50 overflow-hidden">
-                            <div class="px-3 py-1.5 bg-purple-100 border-b border-purple-200 font-bold text-[10px] uppercase tracking-wider text-purple-800 flex items-center gap-1.5">
-                                <i data-lucide="shield-alert" class="w-3 h-3"></i> Quick Login Menu
-                            </div>
-                            <div class="max-h-48 overflow-y-auto">
-                                <button v-for="(user, pin) in systemUsers" :key="'quick-'+pin" @click="quickLogin(pin)" class="w-full text-left px-3 py-2 text-xs font-bold hover:bg-purple-50 transition-colors flex justify-between items-center border-b border-gray-100 last:border-b-0">
-                                    <span>{{ user.name }}</span>
-                                    <span class="font-mono text-gray-400 font-normal">{{ pin }}</span>
-                                </button>
-                            </div>
                         </div>
                     </div>
                     <div class="w-px h-4 bg-white/30 mx-1"></div>
@@ -164,12 +153,12 @@
                      <div class="bg-[#217346]/10 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-4">
                          <i data-lucide="shield-check" class="w-10 h-10 text-[#217346]"></i>
                      </div>
-                     <div class="inline-block bg-green-100 text-[#217346] text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-full mb-2">Step 1 of 2 &bull; User Identification</div>
+                     <div class="inline-block bg-green-100 text-[#217346] text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-full mb-2">Sign In</div>
                      <h2 class="text-2xl font-bold text-gray-800 mb-2">RREDCO Tip Tracker</h2>
-                     <p class="text-gray-500 mb-6 text-sm font-medium">Enter your 4-digit Admin PIN to detect your user account.</p>
+                     <p class="text-gray-500 mb-6 text-sm font-medium">Enter your 10-digit PIN (6-digit Admin PIN followed by your 4-digit Personal PIN). First-time sign-in: enter your 6-digit Admin PIN only.</p>
                      
                      <div class="relative max-w-xs mx-auto">
-                         <input type="password" v-model="pinInput" maxlength="8" @keyup.enter="handleLogin" class="border-2 border-gray-300 p-4 w-full rounded-xl focus:ring-4 focus:ring-green-600/20 focus:border-[#217346] outline-none text-center text-4xl tracking-[0.5em] mb-6 font-mono font-bold text-gray-800 transition-all placeholder-gray-300" placeholder="••••" autofocus autocomplete="new-password">
+                         <input type="password" v-model="pinInput" maxlength="10" @keyup.enter="handleLogin" class="border-2 border-gray-300 p-4 w-full rounded-xl focus:ring-4 focus:ring-green-600/20 focus:border-[#217346] outline-none text-center text-4xl tracking-[0.5em] mb-6 font-mono font-bold text-gray-800 transition-all placeholder-gray-300" placeholder="••••" autofocus autocomplete="new-password">
                      </div>
                      
                      <button @click="handleLogin" class="w-full py-3.5 bg-[#217346] hover:bg-[#185c37] text-white rounded-xl font-bold text-lg shadow-md transition-colors flex items-center justify-center gap-2">
@@ -515,6 +504,13 @@
                             {{ formatCurrency(masterTotalVariance, true) }}
                         </div>
                     </div>
+
+                    <div class="flex items-center shadow-sm" title="Carried-in leftover cents plus this month's rounding variance. Paid by total hours (managers excluded), rounded to the nickel, and archived with the month.">
+                        <div class="border border-black px-3 py-2 bg-white w-48 h-14 flex items-center leading-tight font-medium text-sm">Variance Pool<br>(Carry-in + this month)</div>
+                        <div class="border-y border-r border-black px-3 py-2 w-36 h-14 flex items-center font-bold text-xl" :class="varianceSettlement.poolToPay < 0 ? 'text-red-600 bg-red-50' : 'text-blue-700 bg-blue-50'">
+                            {{ formatCurrency(varianceSettlement.poolToPay, true) }}
+                        </div>
+                    </div>
                 </div>
 
                 <div class="flex justify-between items-end mb-2">
@@ -837,7 +833,7 @@
                             </div>
                             <div class="w-28">
                                 <label class="text-[11px] text-gray-600 font-bold uppercase tracking-wide mb-1 block">4-Digit PIN</label>
-                                <input type="text" v-model="newUserAuth.pin" maxlength="4" class="border border-gray-300 p-2 w-full bg-white rounded-lg focus:ring-2 outline-none font-mono font-bold text-center text-sm transition-colors" placeholder="1234">
+                                <input type="text" v-model="newUserAuth.pin" maxlength="6" class="border border-gray-300 p-2 w-full bg-white rounded-lg focus:ring-2 outline-none font-mono font-bold text-center text-sm transition-colors" placeholder="123456">
                             </div>
                         </div>
                         <div class="flex gap-6 items-start mt-1">
@@ -888,7 +884,7 @@
                                         <td class="py-2 px-4 text-center font-mono font-bold text-gray-600">
                                             <div class="flex flex-col items-center leading-tight">
                                                 <span class="text-xs">Admin: {{ pin }}</span>
-                                                <span class="text-xs text-indigo-600">Pers: {{ user.personalPin || 'Unset' }}</span>
+                                                <span class="text-xs text-indigo-600">Pers: {{ user.hasPersonalPin ? 'Set' : 'Unset' }}</span>
                                             </div>
                                         </td>
                                         <td class="py-2 px-4">
@@ -902,7 +898,7 @@
                                         </td>
                                         <td class="py-2 px-4 text-right">
                                             <div class="flex justify-end gap-1.5 items-center">
-                                                <button v-if="user.personalPin" @click="resetPersonalPin(pin)" class="text-amber-600 hover:text-white hover:bg-amber-500 font-medium px-2 py-1 rounded transition-colors text-xs">Reset 2FA</button>
+                                                <button v-if="user.hasPersonalPin" @click="resetPersonalPin(pin)" class="text-amber-600 hover:text-white hover:bg-amber-500 font-medium px-2 py-1 rounded transition-colors text-xs">Reset 2FA</button>
                                                 <button @click="editSystemUser(pin)" class="text-blue-600 hover:text-white hover:bg-blue-500 font-medium px-2 py-1 rounded transition-colors text-xs">Edit</button>
                                                 <button @click="removeSystemUser(pin, user.name)" class="text-red-500 hover:text-white hover:bg-red-500 font-medium px-2 py-1 rounded transition-colors text-xs">Remove</button>
                                             </div>
@@ -1067,6 +1063,76 @@
             </div>
         </div>
 
+        <!-- Archived Month Editor: edits daily entries only; totals are rebuilt, never typed in -->
+        <div v-if="archiveEdit" class="fixed inset-0 bg-black/70 flex items-center justify-center z-[260] backdrop-blur-sm" @click.self="closeArchiveEditor">
+            <div class="bg-white rounded-2xl shadow-2xl w-[95vw] max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+                <div class="px-6 py-4 bg-amber-600 text-white flex justify-between items-center shrink-0">
+                    <div>
+                        <h2 class="font-bold text-lg">Edit Archived Entries &mdash; {{ archiveEdit.label }}</h2>
+                        <p class="text-xs text-amber-100">Totals are rebuilt from these entries. Later archived months recalculate automatically. Every change is logged.</p>
+                    </div>
+                    <button @click="closeArchiveEditor" class="bg-black/20 hover:bg-black/30 p-1.5 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+                </div>
+                <div class="px-6 py-3 border-b flex flex-wrap gap-1 shrink-0">
+                    <button v-for="d in 31" :key="'ed-day-'+d" @click="archiveEdit.selectedDay = d"
+                            :class="archiveEdit.selectedDay === d ? 'bg-[#217346] text-white font-bold' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'"
+                            class="w-9 h-8 rounded text-xs">{{ d }}</button>
+                </div>
+                <div class="flex-1 overflow-y-auto p-6">
+                    <div class="flex items-center gap-3 mb-4">
+                        <label class="text-sm font-bold text-gray-700">Day {{ archiveEdit.selectedDay }} tip pool ($)</label>
+                        <input type="number" step="0.01" v-model="archiveEdit.draftDays[archiveEdit.selectedDay-1].pool" class="border-2 border-gray-300 rounded px-3 py-1.5 w-40 font-mono text-right">
+                    </div>
+                    <table class="excel-table w-full">
+                        <thead>
+                            <tr>
+                                <th class="text-left">Employee</th>
+                                <th class="text-center">Hours</th>
+                                <th class="text-center">Driver Tip ($)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="emp in sortedEmployees" :key="'ed-emp-'+emp.id">
+                                <td class="text-left">{{ formatFirstName(emp) }}<span v-if="emp.isManager" class="text-[10px] text-blue-700 font-bold ml-1">(MGR, no hours)</span></td>
+                                <td class="text-center"><input type="number" step="0.25" min="0" :disabled="emp.isManager" v-model="archiveEdit.draftDays[archiveEdit.selectedDay-1].hours[emp.id]" class="w-24 border rounded px-2 py-1 text-right"></td>
+                                <td class="text-center"><input v-if="emp.isDriver" type="number" step="0.01" min="0" v-model="archiveEdit.draftDays[archiveEdit.selectedDay-1].driverTips[emp.id]" class="w-24 border rounded px-2 py-1 text-right"></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="px-6 py-4 border-t bg-gray-50 shrink-0">
+                    <label class="text-xs font-bold text-gray-700 uppercase">Reason for change (required)</label>
+                    <textarea v-model="archiveEdit.reason" rows="2" class="w-full border-2 border-gray-300 rounded-lg p-2 text-sm" placeholder="e.g. Corrected hours for Jan 14 after timecard review"></textarea>
+                    <div v-if="archiveEdit.error" class="text-red-600 text-xs font-bold mt-1">{{ archiveEdit.error }}</div>
+                    <div class="flex justify-end gap-2 mt-3">
+                        <button @click="closeArchiveEditor" class="px-4 py-2 bg-gray-200 hover:bg-gray-300 rounded font-bold text-sm">Cancel</button>
+                        <button @click="saveArchiveEdit" class="px-4 py-2 bg-[#217346] hover:bg-[#185c37] text-white rounded font-bold text-sm">Save &amp; Recalculate</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Change History: every edit and automatic recalculation, who made it, when, and why -->
+        <div v-if="archiveHistory" class="fixed inset-0 bg-black/70 flex items-center justify-center z-[265] backdrop-blur-sm" @click.self="closeArchiveHistory">
+            <div class="bg-white rounded-2xl shadow-2xl w-[95vw] max-w-3xl max-h-[85vh] flex flex-col overflow-hidden">
+                <div class="px-6 py-4 bg-gray-800 text-white flex justify-between items-center shrink-0">
+                    <h2 class="font-bold text-lg">Change History &mdash; {{ archiveHistory.label }}</h2>
+                    <button @click="closeArchiveHistory" class="bg-black/20 hover:bg-black/30 p-1.5 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+                </div>
+                <div class="p-6 overflow-y-auto space-y-3">
+                    <div v-if="archiveHistory.entries.length === 0" class="text-sm text-gray-500">No changes recorded for this month.</div>
+                    <div v-for="entry in archiveHistory.entries" :key="entry.id" class="border rounded-lg p-3">
+                        <div class="flex justify-between text-xs text-gray-500">
+                            <span class="font-bold uppercase" :class="entry.action === 'edit' ? 'text-amber-700' : 'text-blue-700'">{{ entry.action === 'edit' ? 'Manual edit' : 'Automatic recalculation' }}</span>
+                            <span>{{ new Date(entry.timestamp).toLocaleString() }} &middot; {{ entry.user }}</span>
+                        </div>
+                        <div class="text-sm font-semibold text-gray-800 mt-1">Reason: {{ entry.reason }}</div>
+                        <div class="text-xs text-gray-600 mt-1">{{ entry.siteName }} &middot; {{ auditSummary(entry) }}</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <div v-if="selectedArchivedMonthDetail" class="fixed inset-0 bg-black/70 flex items-center justify-center z-[250] backdrop-blur-sm" @click.self="closeArchivedMonthDetail">
             <div class="bg-white rounded-2xl shadow-2xl w-[95vw] max-w-6xl max-h-[90vh] flex flex-col overflow-hidden border border-gray-200">
                 <div class="px-6 py-4 bg-[#217346] text-white flex justify-between items-center shrink-0 shadow-md">
@@ -1075,9 +1141,15 @@
                             <i data-lucide="calendar" class="w-6 h-6"></i>
                             Archived Daily Ledger &mdash; {{ getMonthName(selectedArchivedMonthDetail.monthIdx) }} {{ selectedArchivedMonthDetail.year }}
                         </h2>
-                        <p class="text-xs text-green-100 mt-0.5">Read-only historical snapshot showing every single day (Days 1–31) for {{ activeSite }}.</p>
+                        <p class="text-xs text-green-100 mt-0.5">Historical snapshot of every day (Days 1–31) for {{ activeSite }}. Edits are recalculated and logged in the change history.</p>
                     </div>
                     <div class="flex items-center gap-3">
+                        <button v-if="hasPermissionAccess" @click="openArchiveEditor(selectedArchivedMonthDetail.year, selectedArchivedMonthDetail.monthIdx); refreshIcons()" class="bg-amber-500 hover:bg-amber-600 text-white font-bold px-3 py-1.5 rounded text-xs flex items-center gap-1 shadow">
+                            <i data-lucide="pencil" class="w-4 h-4"></i> Edit Daily Entries
+                        </button>
+                        <button @click="openArchiveHistory(selectedArchivedMonthDetail.year, selectedArchivedMonthDetail.monthIdx); refreshIcons()" class="bg-white/10 hover:bg-white/20 text-white font-bold px-3 py-1.5 rounded text-xs flex items-center gap-1">
+                            <i data-lucide="history" class="w-4 h-4"></i> Change History
+                        </button>
                         <div class="flex items-center bg-black/20 p-1 rounded-lg border border-white/20">
                             <button @click="archivedMonthDisplayMode = 'tips'" :class="{'bg-white text-[#217346] font-bold shadow-sm': archivedMonthDisplayMode === 'tips', 'text-white/80 hover:text-white': archivedMonthDisplayMode !== 'tips'}" class="px-3 py-1 rounded text-xs transition-all">Tips ($)</button>
                             <button @click="archivedMonthDisplayMode = 'hours'" :class="{'bg-white text-[#217346] font-bold shadow-sm': archivedMonthDisplayMode === 'hours', 'text-white/80 hover:text-white': archivedMonthDisplayMode !== 'hours'}" class="px-3 py-1 rounded text-xs transition-all">Hours (h)</button>
@@ -1197,7 +1269,7 @@
                     <span class="font-bold text-red-600">{{ devPinModal.actionLabel }}</span>
                 </p>
                 <div class="mb-4">
-                    <input type="password" v-model="devPinModal.pinInput" maxlength="8" @keyup.enter="confirmDevPinModal" class="border-2 border-purple-300 p-3 w-full rounded-xl focus:ring-4 focus:ring-purple-500/20 focus:border-purple-600 outline-none text-center text-2xl tracking-[0.4em] font-mono font-bold text-gray-800" placeholder="••••" autofocus autocomplete="new-password">
+                    <input type="password" v-model="devPinModal.pinInput" maxlength="10" @keyup.enter="confirmDevPinModal" class="border-2 border-purple-300 p-3 w-full rounded-xl focus:ring-4 focus:ring-purple-500/20 focus:border-purple-600 outline-none text-center text-2xl tracking-[0.4em] font-mono font-bold text-gray-800" placeholder="••••" autofocus autocomplete="new-password">
                     <p v-if="devPinModal.errorMsg" class="text-red-600 text-xs font-bold mt-2 text-center">{{ devPinModal.errorMsg }}</p>
                 </div>
                 <div class="flex justify-end gap-2">
