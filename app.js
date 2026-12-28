@@ -1420,13 +1420,24 @@ const app = createApp({
         };
 
         const processWorkbook = (wb, isPastedSingleSheet = false) => {
+            const isMockId = (id) => String(id || '').startsWith('mock_');
+
+            // Every upload replaces the mock data: drop mock people from the roster...
             const parsedEmployees = new Map();
             employees.value.forEach(e => {
+                if (isMockId(e.id)) return;
                 const key = `${e.lastName.toLowerCase().trim()}_${e.firstName.toLowerCase().trim()}`;
                 parsedEmployees.set(key, JSON.parse(JSON.stringify(e)));
             });
 
+            // ...and from the existing daily data.
             const newDailyData = JSON.parse(JSON.stringify(dailyData.value));
+            newDailyData.forEach(day => {
+                ['hours', 'driverTips'].forEach(field => {
+                    if (!day || !day[field]) return;
+                    Object.keys(day[field]).forEach(id => { if (isMockId(id)) delete day[field][id]; });
+                });
+            });
 
             const getEmp = (ln, fn) => {
                 if(!ln) return null;
